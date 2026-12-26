@@ -25,12 +25,26 @@ export const SANDBOX = "https://api-m.sandbox.paypal.com";
 type Fail = { ok: false; summary: string };
 type Ok<T> = { ok: true; body: T };
 
+export type RestCapture = {
+  id?: string;
+  status?: string;
+  amount?: { value?: string; currency_code?: string };
+};
+
+export type RestRefund = {
+  id?: string;
+  status?: string;
+  amount?: { value?: string; currency_code?: string };
+};
+
 export type RestOrder = {
   id?: string;
   status?: string;
   links?: { href?: string; rel?: string }[];
   purchase_units?: {
-    payments?: { captures?: { id?: string }[] };
+    custom_id?: string;
+    amount?: { value?: string; currency_code?: string };
+    payments?: { captures?: RestCapture[] };
     shipping?: { trackers?: { id?: string }[] };
   }[];
 };
@@ -75,8 +89,20 @@ function fromOrder(order: Order): RestOrder {
     status: order.status,
     links: order.links?.map((link) => ({ href: link.href, rel: link.rel })),
     purchase_units: order.purchaseUnits?.map((unit) => ({
+      custom_id: unit.customId,
+      amount: unit.amount
+        ? { value: unit.amount.value, currency_code: unit.amount.currencyCode }
+        : undefined,
       payments: {
-        captures: unit.payments?.captures?.map((capture) => ({ id: capture.id })),
+        // Status + amount must survive: capture verification compares them
+        // against the frozen order total before anything is marked captured.
+        captures: unit.payments?.captures?.map((capture) => ({
+          id: capture.id,
+          status: capture.status,
+          amount: capture.amount
+            ? { value: capture.amount.value, currency_code: capture.amount.currencyCode }
+            : undefined,
+        })),
       },
     })),
   };
@@ -179,7 +205,7 @@ export async function restRefundCapture(
   creds: SandboxCreds,
   requestId: string,
   input: { captureId: string; cents: number; currency: string },
-): Promise<Ok<{ id?: string; status?: string }> | Fail> {
+): Promise<Ok<RestRefund> | Fail> {
   try {
     const payments = new PaymentsController(clientFor(creds));
     const response = await payments.refundCapturedPayment({
@@ -190,20 +216,30 @@ export async function restRefundCapture(
         noteToPayer: "Awning refund",
       },
     });
-    return { ok: true, body: { id: response.result.id, status: response.result.status } };
+    return { ok: true, body: fromRefund(response.result) };
   } catch (error) {
     return fail(error);
   }
 }
 
+function fromRefund(refund: { id?: string; status?: string; amount?: { value?: string; currencyCode?: string } }): RestRefund {
+  return {
+    id: refund.id,
+    status: refund.status,
+    amount: refund.amount
+      ? { value: refund.amount.value, currency_code: refund.amount.currencyCode }
+      : undefined,
+  };
+}
+
 export async function restReadRefund(
   creds: SandboxCreds,
   refundId: string,
-): Promise<Ok<{ id?: string; status?: string }> | Fail> {
+): Promise<Ok<RestRefund> | Fail> {
   try {
     const payments = new PaymentsController(clientFor(creds));
     const response = await payments.getRefund({ refundId });
-    return { ok: true, body: { id: response.result.id, status: response.result.status } };
+    return { ok: true, body: fromRefund(response.result) };
   } catch (error) {
     return fail(error);
   }

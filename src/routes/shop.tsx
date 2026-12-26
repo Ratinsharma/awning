@@ -8,7 +8,6 @@ import { Shell } from "@/components/shell";
 import { RESYNC_BOARD } from "@/lib/boards";
 import { diffBoard, type DiffLine } from "@/lib/diff";
 import { euros } from "@/lib/money";
-import { previewPathPrefix } from "@/lib/preview-path-prefix";
 import { DEFAULT_RULE_TEXT, ruleLabel } from "@/lib/rules";
 import { wrapUntrusted } from "@/lib/untrusted";
 import {
@@ -56,8 +55,7 @@ function ShopPage() {
 
   const endpoint = useMemo(() => {
     if (typeof window === "undefined") return "/shops/linden/mcp";
-    const prefix = previewPathPrefix(window.location.hostname, window.location.pathname) ?? "";
-    return `${window.location.origin}${prefix}/shops/linden/mcp`;
+    return `${window.location.origin}/shops/linden/mcp`;
   }, []);
 
   useEffect(() => {

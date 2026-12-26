@@ -8,7 +8,9 @@ import {
   restRefundCapture,
   restTrackOrder,
   restVaultSetup,
+  type RestCapture,
   type RestOrder,
+  type RestRefund,
 } from "./paypal-rest";
 import { runLocalToolkit } from "./paypal-toolkit.server";
 
@@ -120,9 +122,16 @@ async function callMoney<T>(input: {
   runId: string;
   toolName: MoneyTool;
   args: unknown;
+  /**
+   * Explicit PayPal-Request-Id, derived by the caller from
+   * shop + client idempotency key + operation (money-core.ts). The same id
+   * is presented to the toolkit first and to the REST fallback second, so
+   * a fallback after a toolkit timeout cannot create a second money object.
+   */
+  requestId?: string;
   rest: (requestId: string) => Promise<Ok<T> | Fail>;
 }): Promise<Ok<T> | Fail> {
-  const requestId = paypalRequestId(input.runId, input.toolName, input.args);
+  const requestId = input.requestId ?? paypalRequestId(input.runId, input.toolName, input.args);
   if (input.toolName !== "vault") {
     let token: string;
     try {
@@ -160,12 +169,17 @@ export async function createCatalogProduct(
   });
 }
 
+export type PayPalCapture = RestCapture;
+export type PayPalRefund = RestRefund;
+
 type OrderBody = {
   id?: string;
   status?: string;
   links?: { href?: string; rel?: string }[];
   purchase_units?: {
-    payments?: { captures?: { id?: string }[] };
+    custom_id?: string;
+    amount?: { value?: string; currency_code?: string };
+    payments?: { captures?: PayPalCapture[] };
     shipping?: { trackers?: { id?: string }[] };
   }[];
 };
@@ -180,7 +194,12 @@ export function approvalUrl(order: OrderBody): string | null {
 }
 
 export function captureIdOf(order: OrderBody): string | null {
-  return order.purchase_units?.[0]?.payments?.captures?.[0]?.id ?? null;
+  return captureOf(order)?.id ?? null;
+}
+
+/** First capture on the order, with status + amount for verification. */
+export function captureOf(order: OrderBody): PayPalCapture | null {
+  return order.purchase_units?.[0]?.payments?.captures?.[0] ?? null;
 }
 
 export async function createCheckout(input: {
@@ -188,6 +207,7 @@ export async function createCheckout(input: {
   orderId: string;
   lines: { name: string; sku: string; qty: number; unitCents: number }[];
   totalCents: number;
+  requestId?: string;
 }): Promise<Ok<OrderBody> | Fail> {
   if (!totalsMatch(input.lines, input.totalCents)) {
     return { ok: false, summary: "Order total does not match quantity × price." };
@@ -210,6 +230,7 @@ export async function createCheckout(input: {
     runId: input.orderId,
     toolName: "create_order",
     args,
+    requestId: input.requestId,
     rest: (requestId) =>
       restCreateOrder(input.creds, requestId, {
         orderId: input.orderId,
@@ -225,13 +246,18 @@ export async function readCheckout(creds: SandboxCreds, paypalOrderId: string) {
   return paypal<OrderBody>(`/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}`, creds);
 }
 
-export async function captureCheckout(creds: SandboxCreds, paypalOrderId: string): Promise<Ok<OrderBody> | Fail> {
+export async function captureCheckout(
+  creds: SandboxCreds,
+  paypalOrderId: string,
+  requestId?: string,
+): Promise<Ok<OrderBody> | Fail> {
   const args = { id: paypalOrderId };
   const captured = await callMoney<RestOrder>({
     creds,
     runId: paypalOrderId,
     toolName: "pay_order",
     args,
+    requestId,
     rest: (requestId) => restCaptureOrder(creds, requestId, paypalOrderId),
   });
   if (!captured.ok) return captured;
@@ -244,6 +270,7 @@ export async function trackCheckout(input: {
   captureId: string;
   trackingNumber: string;
   lines: { name: string; sku: string; qty: number }[];
+  requestId?: string;
 }): Promise<Ok<OrderBody> | Fail> {
   const args = {
     order_id: input.paypalOrderId,
@@ -257,28 +284,57 @@ export async function trackCheckout(input: {
     runId: input.captureId,
     toolName: "create_shipment_tracking",
     args,
+    requestId: input.requestId,
     rest: (requestId) => restTrackOrder(input.creds, requestId, input),
   });
   if (!tracked.ok) return tracked;
   return { ok: true, body: asOrder(tracked.body) };
 }
 
-export async function refundCapture(creds: SandboxCreds, captureId: string, cents: number, currency: string) {
+export async function refundCapture(
+  creds: SandboxCreds,
+  captureId: string,
+  cents: number,
+  currency: string,
+  requestId?: string,
+): Promise<Ok<PayPalRefund> | Fail> {
   const args = {
     capture_id: captureId,
     amount: { currency_code: currency, value: money(cents) },
     note_to_payer: "Awning refund",
   };
-  const created = await callMoney<{ id?: string; status?: string }>({
+  const created = await callMoney<unknown>({
     creds,
     runId: captureId,
     toolName: "create_refund",
     args,
-    rest: (requestId) => restRefundCapture(creds, requestId, { captureId, cents, currency }),
+    requestId,
+    rest: (id) => restRefundCapture(creds, id, { captureId, cents, currency }),
   });
-  if (!created.ok || !created.body.id) return created;
-  const read = await restReadRefund(creds, created.body.id);
-  return read.ok ? read : created;
+  if (!created.ok) return created;
+  const refund = asRefund(created.body);
+  if (!refund.id) return { ok: false, summary: "PayPal did not return a refund id." };
+  // Re-read so verification sees PayPal's stored status + amount, not just
+  // whatever the create call (or the toolkit) echoed back.
+  const read = await restReadRefund(creds, refund.id);
+  return read.ok ? read : { ok: true, body: refund };
+}
+
+/** Normalise a refund from REST (snake) or toolkit/SDK (camel) shapes. */
+function asRefund(body: unknown): PayPalRefund {
+  if (!body || typeof body !== "object") return {};
+  const row = body as {
+    id?: string;
+    status?: string;
+    amount?: { value?: string; currency_code?: string; currencyCode?: string };
+  };
+  return {
+    id: row.id,
+    status: row.status,
+    amount: row.amount
+      ? { value: row.amount.value, currency_code: row.amount.currency_code ?? row.amount.currencyCode }
+      : undefined,
+  };
 }
 
 export async function openVault(creds: SandboxCreds, runId: string) {
@@ -321,23 +377,51 @@ export async function chargeVault(input: {
   return { ok: true as const, body: asOrder(created.body) };
 }
 
+type RawMoney = { value?: string; currency_code?: string; currencyCode?: string };
+type RawCapture = { id?: string; status?: string; amount?: RawMoney };
+type RawUnit = {
+  custom_id?: string;
+  customId?: string;
+  amount?: RawMoney;
+  payments?: { captures?: RawCapture[] };
+  shipping?: { trackers?: { id?: string }[] };
+};
+
+function asMoney(raw: RawMoney | undefined): { value?: string; currency_code?: string } | undefined {
+  if (!raw) return undefined;
+  return { value: raw.value, currency_code: raw.currency_code ?? raw.currencyCode };
+}
+
+/**
+ * Normalise an order from REST (snake_case), the SDK, or the agent toolkit
+ * (camelCase) into one shape. Capture status + amount are preserved in
+ * every path: dropping them would make capture verification impossible.
+ */
 function asOrder(body: unknown): OrderBody {
   if (!body || typeof body !== "object") return {};
   const row = body as {
     id?: string;
     status?: string;
     links?: { href?: string; rel?: string }[];
-    purchase_units?: OrderBody["purchase_units"];
-    purchaseUnits?: {
-      payments?: { captures?: { id?: string }[] };
-      shipping?: { trackers?: { id?: string }[] };
-    }[];
+    purchase_units?: RawUnit[];
+    purchaseUnits?: RawUnit[];
   };
   const units = row.purchase_units ?? row.purchaseUnits;
   return {
     id: row.id,
     status: row.status,
     links: row.links,
-    purchase_units: units,
+    purchase_units: units?.map((unit) => ({
+      custom_id: unit.custom_id ?? unit.customId,
+      amount: asMoney(unit.amount),
+      payments: {
+        captures: unit.payments?.captures?.map((capture) => ({
+          id: capture.id,
+          status: capture.status,
+          amount: asMoney(capture.amount),
+        })),
+      },
+      shipping: unit.shipping,
+    })),
   };
 }

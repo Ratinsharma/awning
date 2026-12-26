@@ -11,9 +11,21 @@ import {
 } from "./diff";
 import { clauses, matchClause, pickupFrom, qtyIn, spendCapCents, wantsNutFree } from "./match";
 import {
+  aggregateStockLines,
+  idempotencyDecision,
+  idempotencyRequestHash,
+  moneyPathDecision,
+  paypalRequestIdFor,
+  resolveIdempotencyKey,
+  stockShortfalls,
+  verifyCaptureDecision,
+  verifyRefundDecision,
+  type MoneyOperation,
+} from "./money-core";
+import {
   approvalUrl,
   captureCheckout,
-  captureIdOf,
+  captureOf,
   createCatalogProduct,
   createCheckout,
   getSandboxCreds,
@@ -29,7 +41,7 @@ import {
 import { authorize, compileRules, isOwnerLimit, isRule, type CartLine, type Decision, type Rule } from "./rules";
 import { totalsMatch } from "./paypal-id";
 import { buyerFields, wrapUntrusted } from "./untrusted";
-import { signBody } from "./sign";
+import { signBody, verifyBody } from "./sign";
 import { readMenuPhoto } from "./vision.server";
 
 const SHOP = "linden";
@@ -58,6 +70,9 @@ export type OrderRow = {
   cartSignature: string | null;
   paypalOrderId: string | null;
   paypalCaptureId: string | null;
+  paypalRefundId: string | null;
+  idempotencyKey: string | null;
+  attentionReason: string | null;
   trackingNumber: string | null;
   trackerId: string | null;
   mode: "live" | "replay";
@@ -112,6 +127,10 @@ export type Action = {
   snapshot: ShopSnapshot;
   quote?: QuoteBody;
   orderId?: string;
+  /** Key recorded for this order; reuse it to retry place_order safely. */
+  idempotencyKey?: string;
+  /** True when an idempotency-key retry returned the original order. */
+  duplicate?: boolean;
   approveUrl?: string | null;
   lines?: DiffLine[];
   items?: BoardItem[];
@@ -196,7 +215,8 @@ export async function loadSnapshot(): Promise<ShopSnapshot> {
     from products where shop_id = ${SHOP} order by name`;
   const orders = await sql<Record<string, unknown>>`
     select id, status, total_cents, currency, lines_json, notes, cart_signature, paypal_order_id,
-      paypal_capture_id, tracking_number, tracker_id, mode, blocked_rule, agent_name,
+      paypal_capture_id, paypal_refund_id, idempotency_key, attention_reason,
+      tracking_number, tracker_id, mode, blocked_rule, agent_name,
       to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
     from orders where shop_id = ${SHOP} order by created_at desc limit 40`;
   const gaps = await sql<{ id: string; query: string; asks: number; status: string }>`
@@ -223,6 +243,9 @@ export async function loadSnapshot(): Promise<ShopSnapshot> {
     cartSignature: row.cart_signature ? String(row.cart_signature) : null,
     paypalOrderId: row.paypal_order_id ? String(row.paypal_order_id) : null,
     paypalCaptureId: row.paypal_capture_id ? String(row.paypal_capture_id) : null,
+    paypalRefundId: row.paypal_refund_id ? String(row.paypal_refund_id) : null,
+    idempotencyKey: row.idempotency_key ? String(row.idempotency_key) : null,
+    attentionReason: row.attention_reason ? String(row.attention_reason) : null,
     trackingNumber: row.tracking_number ? String(row.tracking_number) : null,
     trackerId: row.tracker_id ? String(row.tracker_id) : null,
     mode: row.mode === "live" ? "live" : "replay",
@@ -306,6 +329,144 @@ async function logGap(sql: Sql, query: string) {
 async function logEvent(sql: Sql, agent: string, kind: string, detail: string) {
   await sql`insert into agent_events (id, shop_id, agent_name, kind, detail)
     values (${crypto.randomUUID()}, ${SHOP}, ${agent}, ${kind}, ${detail})`;
+}
+
+/* ------------------------- Phase 0 money helpers ------------------------- */
+
+/** Stable per-order key for PayPal-Request-Id derivation (legacy fallback: order id). */
+function orderKey(order: Record<string, unknown>): string {
+  return order.idempotency_key ? String(order.idempotency_key) : String(order.id);
+}
+
+function requestIdForOrder(order: Record<string, unknown>, operation: MoneyOperation): string {
+  return paypalRequestIdFor(SHOP, orderKey(order), operation);
+}
+
+/**
+ * Park an order in needs_attention. Mode is deliberately NOT touched:
+ * a live order stays live and a replay order stays replay, whatever went
+ * wrong. Exit is a deliberate retry (capture/refund/owner approval) once
+ * the cause is fixed, never a silent fallback.
+ */
+async function parkNeedsAttention(
+  sql: Sql,
+  order: Record<string, unknown>,
+  reason: string,
+  evidence: { captureId?: string; refundId?: string } = {},
+): Promise<void> {
+  const orderId = String(order.id);
+  await sql`update orders set
+    status = 'needs_attention',
+    attention_reason = ${reason},
+    paypal_capture_id = coalesce(${evidence.captureId ?? null}, paypal_capture_id),
+    paypal_refund_id = coalesce(${evidence.refundId ?? null}, paypal_refund_id)
+    where id = ${orderId} and shop_id = ${SHOP}`;
+  await logEvent(sql, String(order.agent_name ?? "guest"), "needs_attention", reason);
+}
+
+/**
+ * Decrement stock for a verified capture. Each line is a guarded UPDATE
+ * (stock >= qty) so stock can never go negative; returns the SKUs that
+ * could not be decremented. Callers claim the captured transition first
+ * (CAS on status) so concurrent captures cannot decrement twice.
+ * Deferred: wrapping claim + decrement in one DB transaction needs a
+ * transaction surface on Sql (Phase 1 outbox/ledger work).
+ */
+async function decrementStock(
+  sql: Sql,
+  lines: { sku: string; qty: number }[],
+): Promise<string[]> {
+  const short: string[] = [];
+  for (const line of aggregateStockLines(lines)) {
+    const updated = await sql<{ id: string }>`
+      update products set stock = stock - ${line.qty}
+      where shop_id = ${SHOP} and sku = ${line.sku} and stock >= ${line.qty}
+      returning id`;
+    if (updated.length === 0) short.push(line.sku);
+  }
+  return short;
+}
+
+async function findByIdempotencyKey(
+  sql: Sql,
+  key: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await sql<Record<string, unknown>>`
+    select * from orders where shop_id = ${SHOP} and idempotency_key = ${key} limit 1`;
+  return rows[0] ?? null;
+}
+
+/**
+ * If this idempotency key already produced an order, the Action that
+ * returns it (or rejects a same-key/different-request conflict).
+ * Null means the key is new and placement may proceed.
+ */
+async function duplicateAction(
+  sql: Sql,
+  key: string,
+  requestHash: string,
+): Promise<Action | null> {
+  const existing = await findByIdempotencyKey(sql, key);
+  if (!existing) return null;
+  const decision = idempotencyDecision(
+    { requestHash: existing.idempotency_request_hash ? String(existing.idempotency_request_hash) : null },
+    requestHash,
+  );
+  const orderId = String(existing.id);
+  if (decision.action === "conflict") {
+    return {
+      ok: false,
+      summary:
+        "That idempotency_key was already used for a different order. Use a new key for a new order.",
+      snapshot: await loadSnapshot(),
+      orderId,
+      idempotencyKey: key,
+      duplicate: true,
+    };
+  }
+  let approveUrl: string | null = null;
+  const creds = getSandboxCreds();
+  if (
+    existing.status === "awaiting_approval" &&
+    existing.mode === "live" &&
+    creds &&
+    existing.paypal_order_id
+  ) {
+    const current = await readCheckout(creds, String(existing.paypal_order_id));
+    if (current.ok) approveUrl = approvalUrl(current.body);
+  }
+  const status = String(existing.status);
+  return {
+    ok: status !== "blocked" && status !== "needs_attention",
+    summary: `Already placed with that idempotency_key. Returning the original order (${status}); no second PayPal order was created.`,
+    snapshot: await loadSnapshot(),
+    orderId,
+    idempotencyKey: key,
+    duplicate: true,
+    approveUrl,
+  };
+}
+
+/**
+ * Run an order INSERT; if a concurrent retry with the same idempotency key
+ * won the UNIQUE(shop_id, idempotency_key) race, return that original order
+ * instead of surfacing a constraint error. (The PayPal side is already
+ * deduped by the stable PayPal-Request-Id.)
+ */
+async function insertOrDuplicate(
+  sql: Sql,
+  key: string,
+  requestHash: string,
+  insert: () => Promise<void>,
+): Promise<Action | null> {
+  try {
+    await insert();
+    return null;
+  } catch (error) {
+    const duplicate = await duplicateAction(sql, key, requestHash);
+    if (duplicate) return duplicate;
+    throw error;
+  }
 }
 
 type Resolution = {
@@ -449,11 +610,36 @@ export async function placeShop(input: {
   agentName: string;
   notes?: string;
   useAlternatives?: boolean;
+  /**
+   * Client idempotency key: reuse the same key on every retry of the same
+   * logical order and the original order is returned, with no second
+   * PayPal order. When omitted, the server generates a key and returns it
+   * in the Action (demo/UI callers keep working), but a retry that does
+   * not present that key cannot be deduped.
+   */
+  idempotencyKey?: string;
 }): Promise<Action> {
   const buyer = buyerFields({ query: input.query, notes: input.notes, agentName: input.agentName });
   if (!buyer.ok) return { ok: false, summary: buyer.summary, snapshot: await loadSnapshot() };
-  const resolved = await resolve(buyer.query, Boolean(input.useAlternatives), false);
+  let idempotencyKey: string;
+  try {
+    idempotencyKey = resolveIdempotencyKey(input.idempotencyKey).key;
+  } catch (error) {
+    return {
+      ok: false,
+      summary: error instanceof Error ? error.message : "Invalid idempotency_key.",
+      snapshot: await loadSnapshot(),
+    };
+  }
+  const requestHash = idempotencyRequestHash({
+    query: buyer.query,
+    notes: buyer.notes,
+    useAlternatives: input.useAlternatives,
+  });
   const sql = await getSql();
+  const duplicate = await duplicateAction(sql, idempotencyKey, requestHash);
+  if (duplicate) return duplicate;
+  const resolved = await resolve(buyer.query, Boolean(input.useAlternatives), false);
   const totalCents = resolved.lines.reduce((sum, line) => sum + line.unitCents * line.qty, 0);
   if (resolved.lines.length > 0 && !totalsMatch(resolved.lines, totalCents)) {
     return {
@@ -466,15 +652,19 @@ export async function placeShop(input: {
   if (resolved.decision && !resolved.decision.ok && resolved.lines.length) {
     const rules = (await loadSnapshot()).shop.rules;
     if (isOwnerLimit(resolved.decision, rules)) {
+      const ruleId = resolved.decision.ruleId;
       const orderId = crypto.randomUUID();
       const pickupAt = pickupFrom(buyer.query, new Date())?.toISOString() ?? null;
-      await sql`insert into orders
-        (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, mode, blocked_rule, agent_name)
-        values (
-          ${orderId}, ${SHOP}, ${"owner_review"}, ${totalCents}, ${"EUR"}, ${JSON.stringify(resolved.lines)}::jsonb,
-          ${buyer.notes}, ${JSON.stringify({ ...resolved.intent, pickupAt })}::jsonb, ${sandboxMode()},
-          ${resolved.decision.ruleId}, ${buyer.agentName}
-        )`;
+      const raced = await insertOrDuplicate(sql, idempotencyKey, requestHash, async () => {
+        await sql`insert into orders
+          (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, mode, blocked_rule, agent_name, idempotency_key, idempotency_request_hash)
+          values (
+            ${orderId}, ${SHOP}, ${"owner_review"}, ${totalCents}, ${"EUR"}, ${JSON.stringify(resolved.lines)}::jsonb,
+            ${buyer.notes}, ${JSON.stringify({ ...resolved.intent, pickupAt })}::jsonb, ${sandboxMode()},
+            ${ruleId}, ${buyer.agentName}, ${idempotencyKey}, ${requestHash}
+          )`;
+      });
+      if (raced) return raced;
       await logEvent(sql, buyer.agentName, "owner_review", buyer.wrappedQuery);
       return {
         ok: true,
@@ -482,20 +672,25 @@ export async function placeShop(input: {
         snapshot: await loadSnapshot(),
         quote: quoteOf(resolved),
         orderId,
+        idempotencyKey,
       };
     }
   }
   if (!resolved.cart || !resolved.decision?.ok) {
     if (resolved.decision && !resolved.decision.ok && resolved.lines.length) {
+      const ruleId = resolved.decision.ruleId;
       const total = resolved.lines.reduce((sum, line) => sum + line.unitCents * line.qty, 0);
       const id = crypto.randomUUID();
-      await sql`insert into orders
-        (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, mode, blocked_rule, agent_name)
-        values (
-          ${id}, ${SHOP}, ${"blocked"}, ${total}, ${"EUR"}, ${JSON.stringify(resolved.lines)}::jsonb,
-          ${buyer.notes}, ${JSON.stringify(resolved.intent)}::jsonb, ${sandboxMode()},
-          ${resolved.decision.ruleId}, ${buyer.agentName}
-        )`;
+      const raced = await insertOrDuplicate(sql, idempotencyKey, requestHash, async () => {
+        await sql`insert into orders
+          (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, mode, blocked_rule, agent_name, idempotency_key, idempotency_request_hash)
+          values (
+            ${id}, ${SHOP}, ${"blocked"}, ${total}, ${"EUR"}, ${JSON.stringify(resolved.lines)}::jsonb,
+            ${buyer.notes}, ${JSON.stringify(resolved.intent)}::jsonb, ${sandboxMode()},
+            ${ruleId}, ${buyer.agentName}, ${idempotencyKey}, ${requestHash}
+          )`;
+      });
+      if (raced) return raced;
       await logEvent(sql, buyer.agentName, "blocked", resolved.decision.reason);
     }
     return {
@@ -503,6 +698,7 @@ export async function placeShop(input: {
       summary: resolved.answer,
       snapshot: await loadSnapshot(),
       quote: quoteOf(resolved),
+      idempotencyKey,
     };
   }
 
@@ -515,16 +711,70 @@ export async function placeShop(input: {
     });
     if (!blocked.ok) {
       const id = crypto.randomUUID();
-      await sql`insert into orders
-        (id, shop_id, status, total_cents, currency, lines_json, notes, mode, blocked_rule, agent_name)
-        values (
-          ${id}, ${SHOP}, ${"blocked"}, ${resolved.cart.totalCents}, ${"EUR"},
-          ${JSON.stringify(resolved.cart.lines)}::jsonb, ${buyer.notes}, ${sandboxMode()},
-          ${blocked.ruleId}, ${buyer.agentName}
-        )`;
+      const raced = await insertOrDuplicate(sql, idempotencyKey, requestHash, async () => {
+        await sql`insert into orders
+          (id, shop_id, status, total_cents, currency, lines_json, notes, mode, blocked_rule, agent_name, idempotency_key, idempotency_request_hash)
+          values (
+            ${id}, ${SHOP}, ${"blocked"}, ${resolved.cart!.totalCents}, ${"EUR"},
+            ${JSON.stringify(resolved.cart!.lines)}::jsonb, ${buyer.notes}, ${sandboxMode()},
+            ${blocked.ruleId}, ${buyer.agentName}, ${idempotencyKey}, ${requestHash}
+          )`;
+      });
+      if (raced) return raced;
       await logEvent(sql, buyer.agentName, "blocked", blocked.reason);
-      return { ok: false, summary: blocked.reason, snapshot: await loadSnapshot(), quote: quoteOf(resolved) };
+      return {
+        ok: false,
+        summary: blocked.reason,
+        snapshot: await loadSnapshot(),
+        quote: quoteOf(resolved),
+        idempotencyKey,
+      };
     }
+  }
+
+  // Verify the signed cart/intent before money moves. Today both are minted
+  // server-side in resolve(), so this also guards the day a client-supplied
+  // signed quote is accepted as input (deferred); a bad signature fails
+  // closed here rather than reaching PayPal.
+  const cartBody = {
+    currency: resolved.cart.currency,
+    lines: resolved.cart.lines,
+    totalCents: resolved.cart.totalCents,
+    signedAt: resolved.cart.signedAt,
+  };
+  const intentBody = {
+    text: resolved.intent.text,
+    maxCents: resolved.intent.maxCents,
+    nutFree: resolved.intent.nutFree,
+    signedAt: resolved.intent.signedAt,
+  };
+  if (!verifyBody(cartBody, resolved.cart.signature) || !verifyBody(intentBody, resolved.intent.signature)) {
+    return {
+      ok: false,
+      summary: "Cart signature did not verify. Nothing was placed.",
+      snapshot: await loadSnapshot(),
+      quote: quoteOf(resolved),
+      idempotencyKey,
+    };
+  }
+
+  // Placement-time oversell check (friendly refusal). The hard guard is the
+  // guarded stock UPDATE at capture; see decrementStock.
+  const stockBySku = new Map(
+    (await loadSnapshot()).products.map((product) => [product.sku, product.stock]),
+  );
+  const shortfalls = stockShortfalls(resolved.cart.lines, stockBySku);
+  if (shortfalls.length > 0) {
+    const detail = shortfalls
+      .map((row) => `${row.sku}: asked ${row.requested}, ${row.available} left`)
+      .join("; ");
+    return {
+      ok: false,
+      summary: `Not enough stock. ${detail}.`,
+      snapshot: await loadSnapshot(),
+      quote: quoteOf(resolved),
+      idempotencyKey,
+    };
   }
 
   const orderId = crypto.randomUUID();
@@ -538,21 +788,28 @@ export async function placeShop(input: {
       orderId,
       lines: resolved.cart.lines,
       totalCents: resolved.cart.totalCents,
+      // Stable across retries/restarts/fallback: PayPal dedupes on this id,
+      // so a retried place_order cannot create a second PayPal order.
+      requestId: paypalRequestIdFor(SHOP, idempotencyKey, "create_order"),
     });
     if (!created.ok || !created.body.id) {
-      return { ok: false, summary: created.ok ? "PayPal did not return an order id." : created.summary, snapshot: await loadSnapshot(), quote: quoteOf(resolved) };
+      return { ok: false, summary: created.ok ? "PayPal did not return an order id." : created.summary, snapshot: await loadSnapshot(), quote: quoteOf(resolved), idempotencyKey };
     }
     paypalOrderId = created.body.id;
     approve = approvalUrl(created.body);
   }
 
-  await sql`insert into orders
-    (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, cart_signature, paypal_order_id, mode, agent_name)
-    values (
-      ${orderId}, ${SHOP}, ${"awaiting_approval"}, ${resolved.cart.totalCents}, ${"EUR"},
-      ${JSON.stringify(resolved.cart.lines)}::jsonb, ${buyer.notes}, ${JSON.stringify(resolved.intent)}::jsonb,
-      ${resolved.cart.signature}, ${paypalOrderId}, ${mode}, ${buyer.agentName}
-    )`;
+  const raced = await insertOrDuplicate(sql, idempotencyKey, requestHash, async () => {
+    await sql`insert into orders
+      (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, cart_signature, paypal_order_id, mode, agent_name, idempotency_key, idempotency_request_hash)
+      values (
+        ${orderId}, ${SHOP}, ${"awaiting_approval"}, ${resolved.cart!.totalCents}, ${"EUR"},
+        ${JSON.stringify(resolved.cart!.lines)}::jsonb, ${buyer.notes}, ${JSON.stringify(resolved.intent)}::jsonb,
+        ${resolved.cart!.signature}, ${paypalOrderId}, ${mode}, ${buyer.agentName},
+        ${idempotencyKey}, ${requestHash}
+      )`;
+  });
+  if (raced) return raced;
 
   const summary = mode === "live"
     ? "PayPal order created. The buyer still has to approve it."
@@ -563,6 +820,7 @@ export async function placeShop(input: {
     snapshot: await loadSnapshot(),
     quote: quoteOf(resolved),
     orderId,
+    idempotencyKey,
     approveUrl: approve,
   };
 }
@@ -572,46 +830,168 @@ export async function captureShop(orderId: string): Promise<Action> {
   const rows = await sql<Record<string, unknown>>`select * from orders where id = ${orderId} and shop_id = ${SHOP}`;
   const order = rows[0];
   if (!order) return { ok: false, summary: "No such order.", snapshot: await loadSnapshot() };
-  if (order.status === "captured" || order.status === "refunded") {
+  if (order.status === "captured" || order.status === "tracked" || order.status === "refunded") {
     return { ok: true, summary: "Already captured.", snapshot: await loadSnapshot(), orderId };
   }
-  if (order.status !== "awaiting_approval") {
+  // needs_attention / capture_pending are retryable: re-verification below
+  // reads PayPal first and only captures when no capture exists yet, with
+  // the same stable PayPal-Request-Id, so a retry cannot double-charge.
+  if (
+    order.status !== "awaiting_approval" &&
+    order.status !== "capture_pending" &&
+    order.status !== "needs_attention"
+  ) {
     return { ok: false, summary: "That order is not waiting for a capture.", snapshot: await loadSnapshot(), orderId };
   }
+
   const creds = getSandboxCreds();
   const paypalOrderId = String(order.paypal_order_id ?? "");
-  if (creds && !paypalOrderId.startsWith("REPLAY-")) {
-    const current = await readCheckout(creds, paypalOrderId);
-    if (!current.ok) return { ok: false, summary: current.summary, snapshot: await loadSnapshot(), orderId };
-    if (current.body.status === "CREATED") {
-      return {
-        ok: false,
-        summary: "PayPal is still waiting for the Personal sandbox buyer to approve.",
-        snapshot: await loadSnapshot(),
-        orderId,
-        approveUrl: approvalUrl(current.body),
-      };
-    }
-    let captureId = captureIdOf(current.body);
-    if (current.body.status === "APPROVED" || !captureId) {
-      const captured = await captureCheckout(creds, paypalOrderId);
-      if (!captured.ok) return { ok: false, summary: captured.summary, snapshot: await loadSnapshot(), orderId };
-      captureId = captureIdOf(captured.body);
-    }
-    if (!captureId) return { ok: false, summary: "PayPal captured the order but did not return a capture id.", snapshot: await loadSnapshot(), orderId };
-    const receipt = signBody({ orderId, paypalOrderId, captureId });
-    await sql`update orders set status = 'captured', paypal_capture_id = ${captureId}, cart_signature = ${receipt}, mode = 'live' where id = ${orderId}`;
-    await logEvent(sql, String(order.agent_name), "captured", captureId);
-    return { ok: true, summary: `Captured ${captureId}.`, snapshot: await loadSnapshot(), orderId };
+  const decision = moneyPathDecision({
+    orderMode: order.mode === "live" ? "live" : "replay",
+    hasCredentials: Boolean(creds),
+    paypalOrderId: paypalOrderId || null,
+    paypalCaptureId: order.paypal_capture_id ? String(order.paypal_capture_id) : null,
+    operation: "capture",
+  });
+  if (decision.action === "needs_attention") {
+    // Fail closed. A live order with disconnected credentials parks here;
+    // it is never rewritten as a replay capture.
+    await parkNeedsAttention(sql, order, decision.reason);
+    return {
+      ok: false,
+      summary:
+        decision.reason === "capture_missing_credentials"
+          ? "This is a live PayPal order but sandbox keys are not connected. Parked in needs_attention; nothing was captured and the order was not converted to replay."
+          : `Order parked in needs_attention (${decision.reason}). Nothing was captured.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
   }
 
-  const captureId = `REPLAY-CAP-${orderId.slice(0, 8).toUpperCase()}`;
-  const receipt = signBody({ orderId, paypalOrderId, captureId, replay: true });
-  await sql`update orders set status = 'captured', paypal_capture_id = ${captureId}, cart_signature = ${receipt}, mode = 'replay' where id = ${orderId}`;
+  if (decision.action === "replay") {
+    const captureId = `REPLAY-CAP-${orderId.slice(0, 8).toUpperCase()}`;
+    return claimCaptured(sql, order, captureId, true);
+  }
+
+  // Live path (creds present, ids consistent — guaranteed by the decision).
+  const current = await readCheckout(creds!, paypalOrderId);
+  if (!current.ok) return { ok: false, summary: current.summary, snapshot: await loadSnapshot(), orderId };
+  if (current.body.status === "CREATED") {
+    if (order.status !== "awaiting_approval") {
+      await sql`update orders set status = 'awaiting_approval', attention_reason = null where id = ${orderId}`;
+    }
+    return {
+      ok: false,
+      summary: "PayPal is still waiting for the Personal sandbox buyer to approve.",
+      snapshot: await loadSnapshot(),
+      orderId,
+      approveUrl: approvalUrl(current.body),
+    };
+  }
+
+  let capture = captureOf(current.body);
+  if (!capture?.id) {
+    if (current.body.status !== "APPROVED") {
+      const reason = `capture_order_${String(current.body.status ?? "unknown").toLowerCase()}`;
+      await parkNeedsAttention(sql, order, reason);
+      return {
+        ok: false,
+        summary: `PayPal order is ${current.body.status ?? "in an unknown state"}, not approved. Parked in needs_attention; nothing was captured.`,
+        snapshot: await loadSnapshot(),
+        orderId,
+      };
+    }
+    const captured = await captureCheckout(
+      creds!,
+      paypalOrderId,
+      requestIdForOrder(order, "capture_order"),
+    );
+    if (!captured.ok) return { ok: false, summary: captured.summary, snapshot: await loadSnapshot(), orderId };
+    capture = captureOf(captured.body);
+    if (capture?.id && (!capture.status || !capture.amount)) {
+      // Toolkit responses may omit status/amount: re-fetch from PayPal so
+      // verification compares PayPal's stored capture, not an echo.
+      const reread = await readCheckout(creds!, paypalOrderId);
+      if (reread.ok) capture = captureOf(reread.body) ?? capture;
+    }
+  }
+  if (!capture?.id) {
+    await parkNeedsAttention(sql, order, "capture_unverifiable");
+    return {
+      ok: false,
+      summary: "PayPal did not return a capture id. Parked in needs_attention; the order is not marked captured.",
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+
+  const verdict = verifyCaptureDecision({
+    captureStatus: capture.status,
+    amountValue: capture.amount?.value,
+    amountCurrency: capture.amount?.currency_code,
+    expectedTotalCents: Number(order.total_cents),
+    expectedCurrency: String(order.currency),
+  });
+  if (verdict.action === "pending") {
+    await sql`update orders set status = 'capture_pending', paypal_capture_id = ${capture.id},
+      attention_reason = ${verdict.reason} where id = ${orderId}`;
+    return {
+      ok: false,
+      summary: `PayPal capture ${capture.id} is PENDING, not captured. Re-check capture later; do not release goods yet.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  if (verdict.action === "needs_attention") {
+    await parkNeedsAttention(sql, order, verdict.reason, { captureId: capture.id });
+    return {
+      ok: false,
+      summary: `Capture ${capture.id} did not verify (${verdict.reason}). Parked in needs_attention; the order is not marked captured.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  return claimCaptured(sql, order, capture.id, false);
+}
+
+/**
+ * Claim the captured transition exactly once (CAS on status), then
+ * decrement stock. Mode is never rewritten. If stock cannot cover a
+ * verified capture, the order parks in needs_attention with the capture id
+ * recorded — money was taken, a human must resolve the shortfall.
+ */
+async function claimCaptured(
+  sql: Sql,
+  order: Record<string, unknown>,
+  captureId: string,
+  replay: boolean,
+): Promise<Action> {
+  const orderId = String(order.id);
+  const paypalOrderId = String(order.paypal_order_id ?? "");
+  const receipt = signBody({ orderId, paypalOrderId, captureId, ...(replay ? { replay: true } : {}) });
+  const claimed = await sql<{ id: string }>`
+    update orders set status = 'captured', paypal_capture_id = ${captureId},
+      cart_signature = ${receipt}, attention_reason = null
+    where id = ${orderId} and shop_id = ${SHOP}
+      and status in ('awaiting_approval', 'capture_pending', 'needs_attention')
+    returning id`;
+  if (claimed.length === 0) {
+    return { ok: true, summary: "Already captured.", snapshot: await loadSnapshot(), orderId };
+  }
+  const short = await decrementStock(sql, asLines(order.lines_json));
+  if (short.length > 0) {
+    await parkNeedsAttention(sql, order, "stock_shortfall_after_capture", { captureId });
+    return {
+      ok: false,
+      summary: `${replay ? "Replay capture" : "Captured"} ${captureId}, but stock could not cover ${short.join(", ")}. Parked in needs_attention for the owner.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
   await logEvent(sql, String(order.agent_name), "captured", captureId);
   return {
     ok: true,
-    summary: `Replay capture ${captureId}. Not a PayPal capture.`,
+    summary: replay ? `Replay capture ${captureId}. Not a PayPal capture.` : `Captured ${captureId}.`,
     snapshot: await loadSnapshot(),
     orderId,
   };
@@ -630,15 +1010,43 @@ export async function trackShop(orderId: string): Promise<Action> {
   const creds = getSandboxCreds();
   const paypalOrderId = String(order.paypal_order_id ?? "");
   const captureId = String(order.paypal_capture_id ?? "");
-  if (creds && !paypalOrderId.startsWith("REPLAY-") && !captureId.startsWith("REPLAY-")) {
-    const tracked = await trackCheckout({ creds, paypalOrderId, captureId, trackingNumber, lines });
+  const decision = moneyPathDecision({
+    orderMode: order.mode === "live" ? "live" : "replay",
+    hasCredentials: Boolean(creds),
+    paypalOrderId: paypalOrderId || null,
+    paypalCaptureId: captureId || null,
+    operation: "track",
+  });
+  if (decision.action === "needs_attention") {
+    // Tracking moves no money, so fail closed with a typed error and no
+    // state change (the captured order stays captured and retryable)
+    // rather than rewriting a live order as replay tracking.
+    return {
+      ok: false,
+      summary:
+        decision.reason === "track_missing_credentials"
+          ? "This is a live PayPal order but sandbox keys are not connected. Tracking was not added and the order was not converted to replay."
+          : `Tracking refused (${decision.reason}). The order was not changed.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  if (decision.action === "live") {
+    const tracked = await trackCheckout({
+      creds: creds!,
+      paypalOrderId,
+      captureId,
+      trackingNumber,
+      lines,
+      requestId: requestIdForOrder(order, "track_order"),
+    });
     if (!tracked.ok) return { ok: false, summary: tracked.summary, snapshot: await loadSnapshot(), orderId };
     const trackerId = tracked.body.purchase_units?.[0]?.shipping?.trackers?.[0]?.id ?? trackingNumber;
     await sql`update orders set status = 'tracked', tracking_number = ${trackingNumber}, tracker_id = ${trackerId} where id = ${orderId}`;
     return { ok: true, summary: `Tracking ${trackerId}.`, snapshot: await loadSnapshot(), orderId };
   }
   const trackerId = `REPLAY-TRK-${trackingNumber}`;
-  await sql`update orders set status = 'tracked', tracking_number = ${trackingNumber}, tracker_id = ${trackerId}, mode = 'replay' where id = ${orderId}`;
+  await sql`update orders set status = 'tracked', tracking_number = ${trackingNumber}, tracker_id = ${trackerId} where id = ${orderId}`;
   return { ok: true, summary: `Replay tracking ${trackerId}.`, snapshot: await loadSnapshot(), orderId };
 }
 
@@ -649,6 +1057,14 @@ export async function refundShop(orderId: string): Promise<Action> {
   if (!order) return { ok: false, summary: "No such order.", snapshot: await loadSnapshot() };
   if (order.status === "refund_proposed") {
     return { ok: true, summary: "Refund is waiting on the owner card.", snapshot: await loadSnapshot(), orderId };
+  }
+  if (order.status === "refund_pending") {
+    return {
+      ok: true,
+      summary: "Refund is PENDING at PayPal, not yet refunded. The owner can re-check it from the approval card.",
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
   }
   if (order.status !== "captured" && order.status !== "tracked") {
     return { ok: false, summary: "Only a captured order can be refunded.", snapshot: await loadSnapshot(), orderId };
@@ -667,8 +1083,24 @@ export async function approveOwner(orderId: string): Promise<Action> {
   const rows = await sql<Record<string, unknown>>`select * from orders where id = ${orderId} and shop_id = ${SHOP}`;
   const order = rows[0];
   if (!order) return { ok: false, summary: "No such order.", snapshot: await loadSnapshot() };
-  if (order.status === "refund_proposed") return executeRefund(orderId, order);
+  if (order.status === "refund_proposed" || order.status === "refund_pending") {
+    return executeRefund(orderId, order);
+  }
   if (order.status === "owner_review") return releaseOverLimit(orderId, order);
+  if (order.status === "needs_attention") {
+    // Deliberate retry exits from needs_attention, routed by the reason the
+    // order parked. Capture-attention retries go through captureShop
+    // (re-verification), not owner approval.
+    const reason = String(order.attention_reason ?? "");
+    if (reason.startsWith("refund_")) return executeRefund(orderId, order);
+    if (reason.startsWith("release_")) return releaseOverLimit(orderId, order);
+    return {
+      ok: false,
+      summary: `Order needs attention (${reason || "unknown"}). Reconnect sandbox keys if needed, then retry capture; owner approval alone cannot clear it.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
   return { ok: false, summary: "Nothing on that order is waiting for the owner.", snapshot: await loadSnapshot(), orderId };
 }
 
@@ -694,7 +1126,7 @@ async function releaseOverLimit(orderId: string, order: Record<string, unknown>)
     intent: { nutFree: intent.nutFree },
   });
   if (!decision.ok) {
-    await sql`update orders set status = 'blocked', blocked_rule = ${decision.ruleId} where id = ${orderId}`;
+    await sql`update orders set status = 'blocked', blocked_rule = ${decision.ruleId}, attention_reason = null where id = ${orderId}`;
     await logEvent(sql, String(order.agent_name), "blocked", decision.reason);
     return { ok: false, summary: decision.reason, snapshot: await loadSnapshot(), orderId };
   }
@@ -702,12 +1134,46 @@ async function releaseOverLimit(orderId: string, order: Record<string, unknown>)
   if (!totalsMatch(lines, totalCents)) {
     return { ok: false, summary: "Order total does not match quantity × price.", snapshot: await loadSnapshot(), orderId };
   }
+  const shortfalls = stockShortfalls(
+    stored,
+    new Map(snapshot.products.map((product) => [product.sku, product.stock])),
+  );
+  if (shortfalls.length > 0) {
+    return {
+      ok: false,
+      summary: `Not enough stock to release this order (${shortfalls
+        .map((row) => `${row.sku}: asked ${row.requested}, ${row.available} left`)
+        .join("; ")}). It stays in owner review.`,
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  // Mode was fixed when the order was placed and is never rewritten here:
+  // a live order whose keys were disconnected parks in needs_attention
+  // instead of becoming a replay order, and a replay order stays replay
+  // even if keys were connected in the meantime.
+  const mode = order.mode === "live" ? "live" : "replay";
   const creds = getSandboxCreds();
+  if (mode === "live" && !creds) {
+    await parkNeedsAttention(sql, order, "release_missing_credentials");
+    return {
+      ok: false,
+      summary:
+        "This order was placed in live mode but sandbox keys are not connected. Parked in needs_attention; it was not converted to replay.",
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
   let paypalOrderId = `REPLAY-${orderId.slice(0, 8).toUpperCase()}`;
   let approve: string | null = null;
-  const mode = creds ? "live" : "replay";
-  if (creds) {
-    const created = await createCheckout({ creds, orderId, lines: stored, totalCents });
+  if (mode === "live") {
+    const created = await createCheckout({
+      creds: creds!,
+      orderId,
+      lines: stored,
+      totalCents,
+      requestId: requestIdForOrder(order, "create_order"),
+    });
     if (!created.ok || !created.body.id) {
       return {
         ok: false,
@@ -724,8 +1190,8 @@ async function releaseOverLimit(orderId: string, order: Record<string, unknown>)
     status = 'awaiting_approval',
     paypal_order_id = ${paypalOrderId},
     cart_signature = ${signature},
-    mode = ${mode},
-    blocked_rule = null
+    blocked_rule = null,
+    attention_reason = null
     where id = ${orderId}`;
   const summary = mode === "live"
     ? "Owner approved. PayPal order created. The buyer still has to approve it."
@@ -737,19 +1203,89 @@ async function executeRefund(orderId: string, order: Record<string, unknown>): P
   const sql = await getSql();
   const creds = getSandboxCreds();
   const captureId = String(order.paypal_capture_id ?? "");
-  if (creds && captureId && !captureId.startsWith("REPLAY-")) {
-    const refunded = await refundCapture(creds, captureId, Number(order.total_cents), String(order.currency));
-    if (!refunded.ok) return { ok: false, summary: refunded.summary, snapshot: await loadSnapshot(), orderId };
-    await sql`update orders set status = 'refunded' where id = ${orderId}`;
+  const decision = moneyPathDecision({
+    orderMode: order.mode === "live" ? "live" : "replay",
+    hasCredentials: Boolean(creds),
+    paypalOrderId: order.paypal_order_id ? String(order.paypal_order_id) : null,
+    paypalCaptureId: captureId || null,
+    operation: "refund",
+  });
+  if (decision.action === "needs_attention") {
+    // Fail closed: never mark a live order refunded via replay.
+    await parkNeedsAttention(sql, order, decision.reason);
     return {
-      ok: true,
-      summary: `PayPal confirmed refund ${refunded.body.id ?? ""} ${refunded.body.status ?? "sent"}.`.trim(),
+      ok: false,
+      summary:
+        decision.reason === "refund_missing_credentials"
+          ? "This is a live PayPal order but sandbox keys are not connected. Parked in needs_attention; no refund was made and the order was not converted to replay."
+          : `Refund parked in needs_attention (${decision.reason}). No refund was made.`,
       snapshot: await loadSnapshot(),
       orderId,
     };
   }
-  await sql`update orders set status = 'refunded', mode = 'replay' where id = ${orderId}`;
-  return { ok: true, summary: "Owner approved. Replay refund. PayPal was not called.", snapshot: await loadSnapshot(), orderId };
+  if (decision.action === "replay") {
+    await sql`update orders set status = 'refunded', attention_reason = null where id = ${orderId}`;
+    return { ok: true, summary: "Owner approved. Replay refund. PayPal was not called.", snapshot: await loadSnapshot(), orderId };
+  }
+  if (!captureId) {
+    await parkNeedsAttention(sql, order, "refund_missing_capture");
+    return {
+      ok: false,
+      summary: "Live order has no capture id to refund. Parked in needs_attention.",
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  const refunded = await refundCapture(
+    creds!,
+    captureId,
+    Number(order.total_cents),
+    String(order.currency),
+    // Same request id on every retry: PayPal dedupes instead of refunding twice.
+    requestIdForOrder(order, "refund_capture"),
+  );
+  if (!refunded.ok) {
+    // Unknown outcome (timeout/5xx): leave the status retryable. The stable
+    // PayPal-Request-Id makes the retry safe.
+    return { ok: false, summary: refunded.summary, snapshot: await loadSnapshot(), orderId };
+  }
+  const verdict = verifyRefundDecision({
+    refundStatus: refunded.body.status,
+    amountValue: refunded.body.amount?.value,
+    amountCurrency: refunded.body.amount?.currency_code,
+    expectedTotalCents: Number(order.total_cents),
+    expectedCurrency: String(order.currency),
+  });
+  if (verdict.action === "pending") {
+    await sql`update orders set status = 'refund_pending',
+      paypal_refund_id = coalesce(${refunded.body.id ?? null}, paypal_refund_id),
+      attention_reason = ${verdict.reason} where id = ${orderId}`;
+    return {
+      ok: true,
+      summary: `PayPal refund ${refunded.body.id ?? ""} is PENDING, not yet refunded. Re-check from the owner card.`.trim(),
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  if (verdict.action === "needs_attention") {
+    await parkNeedsAttention(sql, order, verdict.reason, { refundId: refunded.body.id });
+    return {
+      ok: false,
+      summary: `Refund ${refunded.body.id ?? ""} did not verify (${verdict.reason}). Parked in needs_attention; the order is not marked refunded.`.trim(),
+      snapshot: await loadSnapshot(),
+      orderId,
+    };
+  }
+  await sql`update orders set status = 'refunded',
+    paypal_refund_id = coalesce(${refunded.body.id ?? null}, paypal_refund_id),
+    attention_reason = null where id = ${orderId}`;
+  await logEvent(sql, String(order.agent_name), "refunded", refunded.body.id ?? captureId);
+  return {
+    ok: true,
+    summary: `PayPal confirmed refund ${refunded.body.id ?? ""} COMPLETED for the full order total.`.trim(),
+    snapshot: await loadSnapshot(),
+    orderId,
+  };
 }
 
 function readIntent(value: unknown): { nutFree: boolean; pickupAt: Date | null } {
@@ -799,6 +1335,9 @@ export async function updateProduct(input: {
   }
   if (input.priceCents != null && (input.priceCents < 0 || input.priceCents > 1_000_000)) {
     return { ok: false, summary: "Price is out of range.", snapshot: await loadSnapshot() };
+  }
+  if (input.stock != null && (!Number.isSafeInteger(input.stock) || input.stock < 0)) {
+    return { ok: false, summary: "Stock cannot be negative.", snapshot: await loadSnapshot() };
   }
   const sql = await getSql();
   const current = await sql<{ name: string; price_cents: number; lead_hours: number; stock: number; available: boolean }>`

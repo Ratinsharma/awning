@@ -11,7 +11,9 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as BuyRouteImport } from './routes/buy'
+import { Route as HealthzRouteImport } from './routes/healthz'
 import { Route as JudgeRouteImport } from './routes/judge'
+import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as ShopRouteImport } from './routes/shop'
 import { Route as ShopsSlugMcpRouteImport } from './routes/shops/$slug/mcp'
 
@@ -25,9 +27,19 @@ const BuyRoute = BuyRouteImport.update({
   path: '/buy',
   getParentRoute: () => rootRouteImport,
 } as any)
+const HealthzRoute = HealthzRouteImport.update({
+  id: '/healthz',
+  path: '/healthz',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const JudgeRoute = JudgeRouteImport.update({
   id: '/judge',
   path: '/judge',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReadyzRoute = ReadyzRouteImport.update({
+  id: '/readyz',
+  path: '/readyz',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ShopRoute = ShopRouteImport.update({
@@ -44,14 +56,18 @@ const ShopsSlugMcpRoute = ShopsSlugMcpRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/buy': typeof BuyRoute
+  '/healthz': typeof HealthzRoute
   '/judge': typeof JudgeRoute
+  '/readyz': typeof ReadyzRoute
   '/shop': typeof ShopRoute
   '/shops/$slug/mcp': typeof ShopsSlugMcpRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/buy': typeof BuyRoute
+  '/healthz': typeof HealthzRoute
   '/judge': typeof JudgeRoute
+  '/readyz': typeof ReadyzRoute
   '/shop': typeof ShopRoute
   '/shops/$slug/mcp': typeof ShopsSlugMcpRoute
 }
@@ -59,22 +75,48 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/buy': typeof BuyRoute
+  '/healthz': typeof HealthzRoute
   '/judge': typeof JudgeRoute
+  '/readyz': typeof ReadyzRoute
   '/shop': typeof ShopRoute
   '/shops/$slug/mcp': typeof ShopsSlugMcpRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/buy' | '/judge' | '/shop' | '/shops/$slug/mcp'
+  fullPaths:
+    | '/'
+    | '/buy'
+    | '/healthz'
+    | '/judge'
+    | '/readyz'
+    | '/shop'
+    | '/shops/$slug/mcp'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/buy' | '/judge' | '/shop' | '/shops/$slug/mcp'
-  id: '__root__' | '/' | '/buy' | '/judge' | '/shop' | '/shops/$slug/mcp'
+  to:
+    | '/'
+    | '/buy'
+    | '/healthz'
+    | '/judge'
+    | '/readyz'
+    | '/shop'
+    | '/shops/$slug/mcp'
+  id:
+    | '__root__'
+    | '/'
+    | '/buy'
+    | '/healthz'
+    | '/judge'
+    | '/readyz'
+    | '/shop'
+    | '/shops/$slug/mcp'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   BuyRoute: typeof BuyRoute
+  HealthzRoute: typeof HealthzRoute
   JudgeRoute: typeof JudgeRoute
+  ReadyzRoute: typeof ReadyzRoute
   ShopRoute: typeof ShopRoute
   ShopsSlugMcpRoute: typeof ShopsSlugMcpRoute
 }
@@ -95,11 +137,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BuyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/healthz': {
+      id: '/healthz'
+      path: '/healthz'
+      fullPath: '/healthz'
+      preLoaderRoute: typeof HealthzRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/judge': {
       id: '/judge'
       path: '/judge'
       fullPath: '/judge'
       preLoaderRoute: typeof JudgeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/readyz': {
+      id: '/readyz'
+      path: '/readyz'
+      fullPath: '/readyz'
+      preLoaderRoute: typeof ReadyzRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/shop': {
@@ -122,7 +178,9 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   BuyRoute: BuyRoute,
+  HealthzRoute: HealthzRoute,
   JudgeRoute: JudgeRoute,
+  ReadyzRoute: ReadyzRoute,
   ShopRoute: ShopRoute,
   ShopsSlugMcpRoute: ShopsSlugMcpRoute,
 }

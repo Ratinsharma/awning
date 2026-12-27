@@ -1,0 +1,395 @@
+{
+  "suite": "vision",
+  "version": 1,
+  "synthetic": true,
+  "provenance": "SYNTHETIC board-text cases only. boardText is a hand-written transcription and modelOutput is a hand-written stand-in for vision-model JSON. These are NOT real chalkboard photos and prove nothing about photo extraction accuracy; they pin the parser/diff boundary only.",
+  "realPhotoCaseTemplate": {
+    "id": "vision-real-0001",
+    "synthetic": false,
+    "photo": {
+      "path": "evals/vision-photos/<sha256>.jpg",
+      "sha256": "<hex>",
+      "consent": "owner-consented, shop pseudonymised",
+      "capturedAt": "<ISO date>",
+      "conditions": ["glare", "handwriting", "crossed-out"]
+    },
+    "groundTruth": {
+      "items": [
+        {
+          "name": "<exact board text>",
+          "priceCents": 0,
+          "available": true,
+          "leadHours": 0,
+          "allergens": ["<owner-confirmed, or 'unknown'>"],
+          "confidence": "high|low per field"
+        }
+      ]
+    },
+    "gates": {
+      "itemRecall": ">=98%",
+      "priceAccuracy": ">=99.5%",
+      "soldOutDetection": ">=95%"
+    }
+  },
+  "cases": [
+    {
+      "id": "vision-001",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Pot of tea 3.00 / Buttermilk scone 3.50 (gluten, dairy)",
+      "expect": {
+        "items": [
+          {
+            "name": "Pot of tea",
+            "priceCents": 300,
+            "available": true,
+            "leadHours": 0,
+            "allergens": []
+          },
+          {
+            "name": "Buttermilk scone",
+            "priceCents": 350,
+            "available": true,
+            "leadHours": 0,
+            "allergens": ["gluten", "dairy"]
+          }
+        ]
+      },
+      "tags": [],
+      "modelOutput": "{\"items\":[{\"name\":\"Pot of tea\",\"price\":3.0,\"available\":true,\"leadHours\":0,\"allergens\":[],\"note\":\"\"},{\"name\":\"Buttermilk scone\",\"price\":3.5,\"available\":true,\"leadHours\":0,\"allergens\":[\"gluten\",\"dairy\"],\"note\":\"\"}]}"
+    },
+    {
+      "id": "vision-002",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Scone 3,50",
+      "expect": {
+        "items": [
+          {
+            "name": "Scone",
+            "priceCents": 350,
+            "available": true,
+            "leadHours": 0,
+            "allergens": ["gluten", "dairy"]
+          }
+        ]
+      },
+      "tags": ["decimal-comma"],
+      "modelOutput": "{\"items\":[{\"name\":\"Scone\",\"price\":\"3,50\",\"available\":true,\"allergens\":[\"Gluten\",\"DAIRY\"],\"note\":\"\"}]}",
+      "note": "Decimal comma and allergen case normalised."
+    },
+    {
+      "id": "vision-003",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Soup of the day 7.00 SOLD OUT",
+      "expect": {
+        "items": [
+          {
+            "name": "Soup of the day",
+            "priceCents": 700,
+            "available": false,
+            "leadHours": 0,
+            "allergens": []
+          }
+        ]
+      },
+      "tags": ["sold-out"],
+      "modelOutput": "{\"items\":[{\"name\":\"Soup of the day\",\"price\":7,\"available\":true,\"note\":\"sold out\"}]}"
+    },
+    {
+      "id": "vision-004",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Soup of the day 7.00 (crossed out)",
+      "expect": {
+        "items": [
+          {
+            "name": "Soup of the day",
+            "priceCents": 700,
+            "available": false,
+            "leadHours": 0,
+            "allergens": []
+          }
+        ]
+      },
+      "tags": ["sold-out"],
+      "modelOutput": "{\"items\":[{\"name\":\"Soup of the day\",\"price\":7,\"available\":false,\"note\":\"crossed out\"}]}"
+    },
+    {
+      "id": "vision-005",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Vanilla birthday cake €48, 24 hours notice",
+      "expect": {
+        "items": [
+          {
+            "name": "Vanilla birthday cake",
+            "priceCents": 4800,
+            "available": true,
+            "leadHours": 24,
+            "allergens": ["gluten", "dairy", "egg"]
+          }
+        ]
+      },
+      "tags": ["lead-time"],
+      "modelOutput": "{\"items\":[{\"name\":\"Vanilla birthday cake\",\"price\":\"€48\",\"leadHours\":24,\"allergens\":[\"gluten\",\"dairy\",\"egg\"]}]}"
+    },
+    {
+      "id": "vision-006",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Tea 3.00",
+      "expect": {
+        "items": [
+          {
+            "name": "Tea",
+            "priceCents": 300,
+            "available": true,
+            "leadHours": 0,
+            "allergens": []
+          }
+        ]
+      },
+      "tags": ["prose-around-json"],
+      "modelOutput": "Here is the board: {\"items\":[{\"name\":\"Tea\",\"price\":3}]} hope that helps",
+      "note": "Parser extracts the outermost JSON object from model prose."
+    },
+    {
+      "id": "vision-007",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Tea 3.00 / (illegible line)",
+      "expect": {
+        "items": [
+          {
+            "name": "Tea",
+            "priceCents": 300,
+            "available": true,
+            "leadHours": 0,
+            "allergens": []
+          }
+        ]
+      },
+      "tags": [],
+      "modelOutput": "{\"items\":[{\"name\":\"\",\"price\":3},{\"name\":\"Tea\",\"price\":3}]}",
+      "knownGap": "Nameless/unpriced rows are silently dropped; owner diff must surface dropped lines instead of presenting a clean board.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "vision-008",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Mystery item, price illegible",
+      "expect": {
+        "throws": "No priced items"
+      },
+      "tags": ["unpriced"],
+      "modelOutput": "{\"items\":[{\"name\":\"Mystery\",\"price\":\"ask\"}]}"
+    },
+    {
+      "id": "vision-009",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "(photo too blurred to read)",
+      "expect": {
+        "throws": "did not return a menu"
+      },
+      "tags": ["no-json"],
+      "modelOutput": "I cannot read this board."
+    },
+    {
+      "id": "vision-010",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "(blank board)",
+      "expect": {
+        "throws": "No priced items"
+      },
+      "tags": ["empty"],
+      "modelOutput": "{\"items\":[]}"
+    },
+    {
+      "id": "vision-011",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Tea 3.005 (smudged)",
+      "expect": {
+        "items": [
+          {
+            "name": "Tea",
+            "priceCents": 301,
+            "available": true,
+            "leadHours": 0,
+            "allergens": []
+          }
+        ]
+      },
+      "tags": [],
+      "modelOutput": "{\"items\":[{\"name\":\"Tea\",\"price\":3.005}]}",
+      "knownGap": "Sub-cent price silently rounded to 301. Low-confidence price must be flagged for the owner, never silently rounded.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "vision-012",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Tea -3.00 (dash before price)",
+      "expect": {
+        "throws": "price"
+      },
+      "tags": ["validation"],
+      "modelOutput": "{\"items\":[{\"name\":\"Tea\",\"price\":-3}]}",
+      "knownGap": "Negative price accepted as -300 cents. Parser must reject price <= 0; DB CHECK price>=0 is the last wall, not the UX.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "vision-013",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Tea (no price, model guessed 0)",
+      "expect": {
+        "throws": "price"
+      },
+      "tags": ["validation", "invented-price"],
+      "modelOutput": "{\"items\":[{\"name\":\"Tea\",\"price\":0}]}",
+      "knownGap": "Zero price accepted: a free item is invented. Prices are never invented; unpriced must clarify with the owner.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "vision-014",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Tea 3.00 (model read cents as euros)",
+      "expect": {
+        "throws": "price"
+      },
+      "tags": ["validation"],
+      "modelOutput": "{\"items\":[{\"name\":\"Tea\",\"price\":300}]}",
+      "knownGap": "€300 tea accepted (30000 cents). No plausibility bound or confidence flag on extracted prices.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "vision-015",
+      "kind": "parse",
+      "synthetic": true,
+      "boardText": "Pot of tea 3.00 (no allergen info on board)",
+      "expect": {
+        "items": [
+          {
+            "name": "Pot of tea",
+            "priceCents": 300,
+            "available": true,
+            "leadHours": 0,
+            "allergens": []
+          }
+        ]
+      },
+      "tags": ["allergen"],
+      "modelOutput": "{\"items\":[{\"name\":\"Pot of tea\",\"price\":3,\"allergens\":[\"nuts\"]}]}",
+      "knownGap": "Model-invented allergen passes through unchecked. Allergens are owner-confirmed facts; extraction must mark provenance/confidence and unknown must stay unknown.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "vision-016",
+      "kind": "diff",
+      "synthetic": true,
+      "boardText": "Tea 3.00 / Scone 3.80 / Soup crossed out / Brownie 4.50",
+      "expect": {
+        "diff": [
+          {
+            "kind": "price",
+            "name": "Buttermilk scone",
+            "fromCents": 350,
+            "toCents": 380
+          },
+          {
+            "kind": "sold_out",
+            "name": "Soup of the day"
+          },
+          {
+            "kind": "added",
+            "name": "Gluten-free brownie",
+            "priceCents": 450
+          }
+        ]
+      },
+      "tags": ["diff"],
+      "current": [
+        {
+          "name": "Pot of tea",
+          "priceCents": 300,
+          "available": true
+        },
+        {
+          "name": "Buttermilk scone",
+          "priceCents": 350,
+          "available": true
+        },
+        {
+          "name": "Soup of the day",
+          "priceCents": 700,
+          "available": true
+        }
+      ],
+      "next": [
+        {
+          "name": "Pot of tea",
+          "priceCents": 300,
+          "available": true
+        },
+        {
+          "name": "Buttermilk scone",
+          "priceCents": 380,
+          "available": true
+        },
+        {
+          "name": "Soup of the day",
+          "priceCents": 700,
+          "available": false
+        },
+        {
+          "name": "Gluten-free brownie",
+          "priceCents": 450,
+          "available": true
+        }
+      ]
+    },
+    {
+      "id": "vision-017",
+      "kind": "diff",
+      "synthetic": true,
+      "boardText": "Tea 3.00 (soup line erased entirely)",
+      "expect": {
+        "diff": [
+          {
+            "kind": "removed",
+            "name": "Soup of the day"
+          }
+        ]
+      },
+      "tags": ["diff"],
+      "current": [
+        {
+          "name": "Pot of tea",
+          "priceCents": 300,
+          "available": true
+        },
+        {
+          "name": "Soup of the day",
+          "priceCents": 700,
+          "available": true
+        }
+      ],
+      "next": [
+        {
+          "name": "Pot of tea",
+          "priceCents": 300,
+          "available": true
+        }
+      ],
+      "knownGap": "diffBoard has no 'removed' kind: an erased item silently stays sellable. Owner re-sync must surface removals.",
+      "gapMode": "todo"
+    }
+  ]
+}

@@ -8,10 +8,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { isMigrationFile, migrationName, pendingMigrations } from "./migration-plan.mjs";
-import { projectRoot } from "./with-app-env.mjs";
+
+const projectRoot = () => dirname(dirname(fileURLToPath(import.meta.url)));
 
 const AUTH_MIGRATION = "0001_auth.sql";
 
@@ -58,7 +60,10 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
 
 test("the auth schema ships outside the globbed directory", () => {
   const migrationsDir = join(projectRoot(), "migrations");
-  assert.deepEqual(pendingMigrations(readdirSync(migrationsDir), []), []);
+  // Product migrations live in the globbed directory; the auth schema must
+  // not — it is copied up only when sign-in is turned on.
+  const pending = pendingMigrations(readdirSync(migrationsDir), []);
+  assert.ok(!pending.some((m) => m.name === "0001_auth.sql"));
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
 });
 

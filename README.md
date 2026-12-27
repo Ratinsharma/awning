@@ -2,13 +2,42 @@
 
 A chalkboard café, open to AI agents, paid through PayPal.
 
-Awning is the on-ramp for a shop that has no website and no catalog. It is not another "agent-ready storefront" pitch. The loop that matters: an agent asks for something that is not on the board, the owner adds it in one tap, and that same agent buys it.
+Awning is the on-ramp for a shop that has no website and no catalog. It is not another "agent-ready storefront" pitch. The loop that matters: an agent asks for something that is not on the board, the owner adds it in one tap, and that same agent buys it. Turned-away demand — the asks a shop never sees — becomes a visible, quantified signal instead of a shrug at the counter.
 
-Linden, the café in the demo, is sample data. It is not a claim that a real owner was filmed.
+Linden, the café in the demo, is sample data. It is not a real shop, and no real owner has run a day through Awning yet.
+
+## Status: Phase 0 (truth & safety)
+
+Awning is a working demo with a hardened money path, not a product taking real orders. What is true today:
+
+- **Sandbox only. No real payment has ever moved.** PayPal calls target the sandbox, and until sandbox keys are connected, captures are labelled **Replay** — those ids are not PayPal payments.
+- **Owner actions are gated.** Prices, rules, approvals, refunds, and board changes require the owner token (`AWNING_OWNER_TOKEN`, minimum 16 characters). The one exception is the fenced demo: with `AWNING_DEMO_MODE=1` and no token set, the sample shop permits owner actions without the token so the tour below runs with zero setup. Production with neither token nor demo mode fails closed — owner actions are denied to everyone. Never enable demo mode on a deployment holding real data or real credentials. See [SECURITY.md](SECURITY.md).
+- **Orders are idempotent.** `place_order` takes a client-supplied idempotency key (reuse the same key on every retry; if omitted the server generates and returns one, but a retry without it cannot be deduped). A retry with the same key returns the original order instead of creating a second one; the same key with a different cart is rejected. Money-moving PayPal calls carry a `PayPal-Request-Id` derived deterministically from the shop, the idempotency key, and the operation, so it is stable across retries and restarts.
+- **Replay is quarantined.** Demo/Replay orders cannot overwrite live orders or refunds. If a live order cannot reach PayPal (for example, credentials are missing), it parks for attention instead of being marked captured — the ledger never claims money moved when it didn't.
+- **One sample shop.** Linden is hardcoded sample data. There is no onboarding, registry, or discovery yet, and buyer agents have no route to find a real shop. That is the next phase's problem, stated plainly.
+
+## Engineering status (honest table)
+
+| Area | Done today | Deferred / not true yet |
+|---|---|---|
+| Money path | Client idempotency keys, stable `PayPal-Request-Id`, unique PayPal ids, capture/refund re-fetch verification, `needs_attention` parking ([ADR 0003](docs/adr/0003-idempotency.md)) | Live payments, per-shop merchant onboarding, ledger/outbox/webhooks/reconciliation ([ADR 0007](docs/adr/0007-ledger-outbox-webhooks.md), proposed) |
+| Replay safety | Immutable order `mode`, replay quarantine, fail-closed parking, Replay labels ([ADR 0002](docs/adr/0002-replay-sandbox-live.md)) | Nightly real-sandbox smoke (create → approve → capture → refund), per-shop kill switch |
+| Auth | Owner-token gate, fail-closed production, redacted anonymous snapshot, demo fencing | RBAC, per-user identity/MFA, multi-tenancy + RLS, KMS credential encryption ([ADR 0006](docs/adr/0006-tenancy-rbac.md), proposed) |
+| Rules & matching | Deterministic `authorize()`, compiled rule chips, untrusted-text fencing ([ADR 0001](docs/adr/0001-deterministic-rules.md)) | Unparsed-rule reporting, dietary modifiers beyond nut-free, ambiguity detection — labelled eval todos, see [`evals/`](evals/README.md) |
+| Agent surface | MCP five tools, Cart-API-shaped issues, idempotent `place_order`, redacted `order_status` ([ADR 0005](docs/adr/0005-mcp-surface.md)) | Per-agent API keys/scopes, signed spend mandates (cap is parsed from query text today), CORS allowlist, shared-store rate limits |
+| Data | PGlite zero-config / Postgres when configured, numbered migrations, DB money CHECKs ([ADR 0004](docs/adr/0004-pglite-postgres.md)) | PITR backups + proven restore drill, retention/DSAR automation ([data map](docs/data-map.md)) |
+| Evals | Synthetic matching/rules/injection/vision fixtures run against real code (`src/lib/evals.test.ts`) | Real buyer phrasings, owner sentences, and chalkboard photos with consent; wiring evals into `npm test`/CI |
+| Product | Judge tour, demand-gap loop on sample data, board re-sync diff | Real shop onboarding, WhatsApp/QR channels, buyer identity + gap notifications, discovery/registry |
+
+Decisions and their statuses: [`docs/adr/`](docs/adr/README.md).
+Threat model: [`docs/threat-model.md`](docs/threat-model.md).
+Runbooks: [money incidents](docs/runbooks/incident-money.md) ·
+[backup/restore](docs/runbooks/backup-restore.md) ·
+[deploy](docs/runbooks/deploy.md).
 
 ## Judge tour
 
-Open the app and choose **Judge**. In order:
+Run the quickstart below, open the app, and choose **Judge**. In order:
 
 1. Restore the sample board.
 2. Ask for a cake with one hour's notice. A rule blocks it.
@@ -22,15 +51,57 @@ Open the app and choose **Judge**. In order:
 
 Until sandbox keys are connected, captures are labelled **Replay**. Those ids are not PayPal payments.
 
+## Quickstart
+
+Requires Node 24 (see `.nvmrc`). Zero keys needed — demo mode, the sample board, and an embedded database:
+
+```bash
+npm ci
+AWNING_DEMO_MODE=1 VITE_AUTH_ENABLED=false npm run dev
+```
+
+Open http://localhost:8080 and choose **Judge**.
+
+Checks (the same ones CI runs):
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+node --experimental-strip-types --test src/lib/evals.test.ts  # eval fixtures; not in npm test yet
+npm run build   # ends with db:migrate, which skips without DATABASE_URL
+```
+
+The eval suites in [`evals/`](evals/README.md) are synthetic golden
+fixtures (matching, rules compilation, injection, vision board text)
+run against the real code, with known gaps labelled as todos and
+counted in the output — no fake green.
+
+## Configuration
+
+Every variable the codebase reads is documented in [.env.example](.env.example), with required/optional and demo defaults. The short version:
+
+| Variable | Needed for | Demo default |
+|---|---|---|
+| `AWNING_DEMO_MODE` | Fenced demo: owner actions without a token, sample shop only | `1` locally; **never** on a real deployment |
+| `AWNING_OWNER_TOKEN` | Authorises owner-only actions when demo mode is off | Unset (unused in demo mode) |
+| `DATABASE_URL` | Persistent Postgres; unset uses embedded in-memory PGlite that resets on restart | Unset |
+| `XAI_API_KEY` | Reading a chalkboard photo with the vision model | Unset (sample board) |
+| `VITE_AUTH_ENABLED` | Bundled sign-in scaffold on/off | `false` |
+
+There are no `PAYPAL_*` variables: sandbox keys are pasted in the UI (below) and never stored in the environment, database, or repo. Anything prefixed `VITE_` is baked into the browser bundle — public, never a secret.
+
 ## Agent endpoint
 
 `/shops/linden/mcp` speaks MCP Streamable HTTP (official TypeScript SDK).
 
 Tools: `browse_menu`, `ask`, `quote`, `place_order`, `order_status`.
 
-`ask` and `quote` return Cart API v1-shaped `validation_issues` and `resolution_options` (`SUGGEST_ALTERNATIVE`, `REMOVE_ITEM`, `WAIT_FOR_RESTOCK`, `MODIFY_CART`). That is alignment with the shape, not a call to PayPal's hosted cart.
+`place_order` requires an idempotency key (see Status). `ask` and `quote` return Cart API v1-shaped `validation_issues` and `resolution_options` (`SUGGEST_ALTERNATIVE`, `REMOVE_ITEM`, `WAIT_FOR_RESTOCK`, `MODIFY_CART`). That is alignment with the shape, not a call to PayPal's hosted cart.
 
 There is also an in-app buyer, so the loop works without an MCP client.
+
+Buyer-agent text is untrusted: it is wrapped in `<untrusted_input>` tags before it reaches a model or an agent response, cannot trigger tools, and only zod-validated fields reach the rules engine.
 
 ## PayPal
 
@@ -50,43 +121,69 @@ Honest limits:
 - The demo shop checks out as one sandbox merchant. Production would onboard each shop as merchant of record.
 - Intent and cart signatures follow the AP2 shape (cap, constraints, merchant-signed cart, buyer approval). This is not a certified AP2 implementation.
 - Approve the live order as the **Personal** sandbox buyer, not the business app owner.
+- Before an order is created, Awning checks that quantity × unit price, rounded to 2 decimals, equals the order total. Refunds and over-limit orders stop on a one-tap owner approval card: "AI proposes → Rules check → Owner approves → PayPal confirms".
 
 ## Rules
 
-Plain language is compiled into chips. From then on, `authorize()` enforces them. The model does not.
+Plain language is compiled into chips. From then on, `authorize()` enforces them deterministically. The model does not decide.
 
 The sample sentence is: 24 hours' notice for cakes, max 10 per order, no discounts, 8 orders a minute.
 
-## Stack
+## Architecture
 
-TanStack Start, React, Tailwind, AG Grid community (catalog, demand gaps, agent ledger, blocked attempts), PayPal REST sandbox, MCP.
+```mermaid
+flowchart LR
+  subgraph Channels["Channels (adapters)"]
+    Buyer["In-app buyer"]
+    MCP["MCP per shop<br/>browse_menu · ask · quote<br/>place_order · order_status"]
+    Owner["Owner console<br/>approval cards, board, gaps"]
+  end
+  subgraph Core["Core (deterministic, owned)"]
+    Gate["Owner-token gate<br/>redacted anonymous snapshot"]
+    Rules["Rules engine<br/>compileRules → authorize()"]
+    Match["Matching<br/>clauses → matchClause"]
+    Gaps["Demand gaps"]
+    Orders["Orders<br/>idempotency keys, immutable mode<br/>replay quarantine, needs_attention"]
+  end
+  subgraph AI["AI plane (proposes, never decides)"]
+    Vision["Vision: board photo → draft items"]
+  end
+  DB[("Postgres, or embedded<br/>PGlite when unconfigured")]
+  PayPal["PayPal sandbox<br/>(Replay when no keys)"]
 
-```bash
-npm install
-npm run dev
+  Buyer --> Match
+  MCP --> Match
+  Match --> Rules
+  Match --> Gaps
+  Rules --> Orders
+  Owner --> Gate --> Orders
+  Vision -. "draft, owner confirms diff" .-> Owner
+  Orders --> DB
+  Gaps --> DB
+  Orders --> PayPal
 ```
 
-## Before submission
+TanStack Start (React + server functions), Tailwind, AG Grid community (catalog, demand gaps, agent ledger, blocked attempts), MCP via the official TypeScript SDK, PayPal REST sandbox. Data lives in Postgres when `DATABASE_URL` is set, otherwise embedded PGlite; schema comes from `migrations/*.sql`.
 
-The app runs the full loop without PayPal keys. Captures are labelled Replay. Those ids are not PayPal payments.
+The shape that matters: channels (in-app buyer, MCP) are adapters; the core is the catalogue truth (versioned board), the deterministic rules engine, the demand-gap signal, and the idempotent order/payment path. AI proposes — board extraction, matching, rule drafting — and code decides. Why it is shaped this way: [`docs/adr/`](docs/adr/README.md).
 
-When the sandbox Client ID and Secret arrive, open **Shop**, choose **Sandbox**, paste them, and connect. Approve any live order as the **Personal** sandbox buyer, then capture. Keys stay in the browser session and in process memory. They are not stored in the database or this repository.
+## Deferred
 
-Do not describe Linden as a filmed owner. A real shop, a signed release, and a Devpost video are still yours to add. Lead with the demand-gap loop and the chalkboard re-sync. Do not claim a first agent-ready storefront.
+Deliberately not built yet, in rough order:
 
-## Engineering hardening
+- Real (live) PayPal payments and per-shop merchant onboarding
+- Full RBAC (owner/staff/buyer-agent roles) beyond the Phase 0 owner-token gate
+- Multi-tenancy with row-level security (today: one sample shop)
+- Envelope encryption with KMS for shop credentials
+- PayPal webhooks as the source of truth for payment state (today: API responses + re-fetch)
+- Append-only double-entry ledger and reconciliation
+- Nightly real-sandbox smoke test (create → approve → capture → refund) in CI
+- Buyer identity and notification, so a demand gap can actually close the loop
+- Shop discovery/registry and the channels owners already use (WhatsApp first)
 
-1. One `PayPal-Request-Id` per money-moving call. It is `sha256(runId + toolName + JSON.stringify(args))` on create order, capture, refund, create product, and tracking, so a retry cannot charge twice.
-2. `@paypal/agent-toolkit` is pinned to an exact version (no `^`). `package-lock.json` is committed.
-3. The toolkit runs locally in Node. Awning does not call PayPal's hosted sandbox MCP server.
-4. `src/lib/paypal-rest.ts` is a direct REST fallback on `https://api-m.sandbox.paypal.com` for create order, capture, refund, tracking, and vault. If a toolkit call fails, Awning retries once through this client with the same request id. Orders, payments, and vault use `@paypal/paypal-server-sdk`, the APIMatic-generated client documented by the PayPal Context Plugin. The toolkit has no vault tool, so vault goes straight to this client.
-5. Buyer-agent text is untrusted. It is wrapped in `<untrusted_input>` tags before it reaches a model or an agent response. It cannot trigger tools. Only zod-validated fields are passed to the rules engine.
-6. Before an order is created, Awning checks that the sum of quantity × unit price, rounded to 2 decimals, equals the order total.
-7. Refunds and orders over the limit stop on a one-tap approval card labelled "AI proposes → Rules check → Owner approves → PayPal confirms".
+## Contributing & security
 
-## Devpost
-
-Awning hardens the money path before it asks PayPal to move funds: one `PayPal-Request-Id` from `sha256(runId + toolName + JSON.stringify(args))` on create order, capture, refund, create product, and tracking; `@paypal/agent-toolkit` pinned exactly with `package-lock.json` committed; the toolkit running locally in Node rather than on PayPal's hosted sandbox MCP server; a direct REST fallback in `src/lib/paypal-rest.ts` against `https://api-m.sandbox.paypal.com` for create order, capture, refund, tracking, and vault, generated from the APIMatic PayPal server SDK and retried once with the same request id if the toolkit fails; buyer-agent text wrapped in `<untrusted_input>` so it cannot trigger tools, with only zod-validated fields reaching the rules engine; an amount check that quantity × unit price, rounded to 2 decimals, equals the order total; and a one-tap owner card, "AI proposes → Rules check → Owner approves → PayPal confirms", for refunds and orders over the limit. The product itself is the on-ramp for a chalkboard café with no website: an agent asks for something that is not on the board, the owner adds it in one tap, and that same agent buys it. Linden is sample data, not a filmed owner. Give the engineering hardening about 10 seconds in the video, after the demand-gap loop and before the close.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the money-path rules, and how to add eval fixtures/ADRs; [SECURITY.md](SECURITY.md) for disclosure, demo-mode warnings, and owner-token guidance; [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards; and [CHANGELOG.md](CHANGELOG.md) for what changed, phase by phase.
 
 ## License
 

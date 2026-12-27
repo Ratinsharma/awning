@@ -20,8 +20,13 @@ export function DataTable({
     return <p className="rounded-xl border border-line bg-bg px-4 py-6 text-muted">{empty}</p>;
   }
   return (
-    <div className="overflow-x-auto rounded-xl border border-line">
-      <table className="w-full border-collapse text-left text-base">
+    <div
+      className="overflow-x-auto rounded-xl border border-line"
+      tabIndex={0}
+      role="region"
+      aria-label={`${caption} (scrollable table)`}
+    >
+      <table className="w-full min-w-[32rem] border-collapse text-left text-base">
         <caption className="sr-only">{caption}</caption>
         <thead>
           <tr className="bg-bg">
@@ -41,11 +46,11 @@ export function DataTable({
             <tr key={rowIndex} className="border-b border-line last:border-b-0">
               {row.map((cell, cellIndex) =>
                 cellIndex === 0 ? (
-                  <th key={cellIndex} scope="row" className="px-3 py-2.5 font-medium">
+                  <th key={cellIndex} scope="row" className="break-words px-3 py-2.5 font-medium">
                     {cell}
                   </th>
                 ) : (
-                  <td key={cellIndex} className="px-3 py-2.5">
+                  <td key={cellIndex} className="break-words px-3 py-2.5">
                     {cell}
                   </td>
                 ),

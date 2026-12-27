@@ -20,9 +20,17 @@ export function parseBoardItems(raw: string): BoardItem[] {
     if (!entry || typeof entry !== "object") continue;
     const row = entry as Record<string, unknown>;
     const name = String(row.name ?? "").trim();
+    if (!name) continue;
     const priceCents = eurosToCents(row.price);
-    if (!name || priceCents == null) continue;
-    const allergens = Array.isArray(row.allergens) ? row.allergens.map((item) => String(item).toLowerCase()) : [];
+    // Prices are never invented or implausible: a missing, zero, negative
+    // or >EUR100 board price is a misread the owner must correct, not a
+    // product. Throwing (not skipping) keeps a bad read off the board.
+    if (priceCents == null || priceCents <= 0 || priceCents > 10_000) {
+      throw new Error(`No priced items were readable: unreadable price for "${name}" on that photo. Check the board and retake it.`);
+    }
+    // Allergens are never model-inferred: unknown until the owner confirms
+    // them (EU-14 picker). Model-supplied allergens are dropped, not trusted.
+    const allergens: string[] = [];
     items.push({
       name: name.slice(0, 80),
       priceCents,

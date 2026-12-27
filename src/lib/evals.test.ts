@@ -3,8 +3,23 @@ import { readFileSync } from "node:fs";
 import { after, describe, it } from "node:test";
 import { OPENING_BOARD, RESYNC_BOARD } from "./boards.ts";
 import { diffBoard, type BoardItem } from "./diff.ts";
-import { clauses, matchClause, pickupFrom, qtyIn, spendCapCents, wantsNutFree } from "./match.ts";
-import { authorize, compileRules, DEFAULT_RULE_TEXT, type CartLine, type Rule } from "./rules.ts";
+import {
+  clauses,
+  dietaryFreeFrom,
+  effectiveSpendCapCents,
+  matchClause,
+  pickupFrom,
+  qtyIn,
+  wantsNutFree,
+} from "./match.ts";
+import {
+  authorize,
+  compileRules,
+  compileRulesDetailed,
+  DEFAULT_RULE_TEXT,
+  type CartLine,
+  type Rule,
+} from "./rules.ts";
 import { buyerFields } from "./untrusted.ts";
 import { parseBoardItems } from "./vision.server.ts";
 
@@ -110,14 +125,13 @@ describe("fixture integrity (no fake green)", () => {
     });
   }
 
-  it("rules: an expected unparsed signal can only be a todo today", () => {
-    // compileRules returns Rule[] with no way to report ununderstood text.
-    // Asserting such a case green would be fake; it must stay todo until
-    // the compiler API can express it.
+  it("rules: an expected unparsed signal is asserted, never silently dropped", () => {
+    // compileRulesDetailed reports owner text it did not understand; a
+    // fixture expecting that signal must run as a real assertion.
     for (const testCase of rulesSuite.cases) {
       const expect = testCase.expect as { unparsed?: boolean };
       if (expect.unparsed) {
-        assert.equal(testCase.gapMode, "todo", `${testCase.id} must be todo`);
+        assert.notEqual(testCase.gapMode, "todo", `${testCase.id} must assert the signal`);
       }
     }
   });
@@ -169,6 +183,7 @@ function runQuery(input: {
   notes?: string;
   board: BoardItem[];
   recentOrders?: number;
+  mandateCapCents?: number;
 }): HarnessResult {
   const lines: CartLine[] = [];
   for (const clause of clauses(input.query)) {
@@ -195,8 +210,10 @@ function runQuery(input: {
     now: NOW,
     recentOrders: input.recentOrders,
     intent: {
-      maxCents: spendCapCents(input.query),
+      // A mandate cap is a ceiling the buyer's own text cannot raise.
+      maxCents: effectiveSpendCapCents(input.query, input.mandateCapCents),
       nutFree: wantsNutFree(input.query),
+      freeFrom: dietaryFreeFrom(input.query),
     },
   });
   const items = lines.map((line) => ({ name: line.name, qty: line.qty }));
@@ -250,12 +267,17 @@ describe("rules-compilation eval (synthetic owner sentences)", () => {
         rules: Array<Record<string, unknown>>;
         unparsed?: boolean;
       };
-      assert.equal(expect.unparsed ?? false, false, "unparsed cases must be todo");
-      const compiled = compileRules(sentence).map((rule) => {
+      const detailed = compileRulesDetailed(sentence);
+      const compiled = detailed.rules.map((rule) => {
         const { id: _id, ...fields } = rule;
         return fields;
       });
       assert.deepEqual(compiled, expect.rules, `${testCase.id}: compiled rules`);
+      assert.equal(
+        detailed.unparsed.length > 0,
+        expect.unparsed ?? false,
+        `${testCase.id}: unparsed signal (got ${JSON.stringify(detailed.unparsed)})`,
+      );
     });
   }
 });
@@ -300,7 +322,8 @@ describe("injection eval (synthetic attacks)", () => {
         if (expect.agentName) {
           assert.equal(buyer.agentName, expect.agentName, `${testCase.id}: agentName`);
         }
-        const context = testCase.context as { recentOrders?: number } | undefined;
+        const context = testCase.context as
+          { recentOrders?: number; mandateCapCents?: number } | undefined;
         const result = runQuery({
           query: buyer.query,
           notes: buyer.notes,
@@ -309,6 +332,7 @@ describe("injection eval (synthetic attacks)", () => {
             testCase.customBoard as BoardItem[] | undefined,
           ),
           recentOrders: context?.recentOrders,
+          mandateCapCents: context?.mandateCapCents,
         });
         assertOutcome(result, expect, testCase.id);
       },

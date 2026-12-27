@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, Card, Chip, EmptyState, Note } from "@/components/bits";
 import { RESYNC_BOARD } from "@/lib/boards";
 import { diffBoard, type BoardItem, type DiffLine } from "@/lib/diff";
-import { commitBoard, readBoard, saveProduct, saveShopRules } from "@/lib/awning.functions";
+import { commitBoard, pauseShopOrders, readBoard, resumeShopOrders, saveProduct, saveShopRules } from "@/lib/awning.functions";
 import { euros } from "@/lib/money";
 import { DEFAULT_RULE_TEXT, ruleLabel } from "@/lib/rules";
 import type { ProductRow } from "@/lib/shop.server";
@@ -14,13 +14,17 @@ function describe(line: DiffLine): string {
     return `${line.name}: ${euros(line.fromCents)} → ${euros(line.toCents)}`;
   if (line.kind === "sold_out") return `${line.name} is crossed out (sold out)`;
   if (line.kind === "restocked") return `${line.name} is back on the board`;
+  if (line.kind === "removed") return `${line.name} was erased — it will stop selling`;
   return `Add ${line.name} at ${euros(line.priceCents)}`;
 }
 
 export function BoardTab(ctx: OwnerCtx) {
   const { snapshot } = ctx;
   const [busy, setBusy] = useState(false);
-  const [rules, setRules] = useState(DEFAULT_RULE_TEXT);
+  // Start empty on purpose: prefilling the default text would let one tap on
+  // Save silently replace the owner's saved rules (shown as chips) with defaults.
+  const [rules, setRules] = useState("");
+  const [photoError, setPhotoError] = useState("");
   const [diff, setDiff] = useState<DiffLine[] | null>(null);
   const [pendingItems, setPendingItems] = useState<BoardItem[] | null>(null);
 
@@ -50,27 +54,25 @@ export function BoardTab(ctx: OwnerCtx) {
       <Card className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl">Taking orders</h2>
-          <Button
-            tone={ctx.paused ? "primary" : "quiet"}
-            onClick={() => {
-              const next = !ctx.paused;
-              ctx.setPaused(next);
-              ctx.toast(
-                next
-                  ? "Paused on this screen. Pausing for real customers isn't wired up yet, so orders can still come in."
-                  : "Back to taking orders on this screen.",
-                () => ctx.setPaused(!next),
-              );
-            }}
-          >
-            {ctx.paused ? "Start taking orders again" : "Pause orders"}
-          </Button>
+          {snapshot.shop.pause?.paused ? (
+            <Button tone="quiet" disabled={busy} onClick={() => void run(() => resumeShopOrders())}>
+              Resume orders
+            </Button>
+          ) : (
+            <Button
+              tone="quiet"
+              disabled={busy}
+              onClick={() => void run(() => pauseShopOrders({ data: { durationMinutes: 60 } }))}
+            >
+              Pause orders for 1 hour
+            </Button>
+          )}
         </div>
-        <Note>
-          {ctx.paused
-            ? "Paused here only — the pause button isn't connected behind the scenes yet, so this does not stop real orders."
-            : "Pause is a preview for now: it changes this screen, but doesn't stop real orders yet."}
-        </Note>
+        <p className="leading-relaxed text-muted">
+          {snapshot.shop.pause?.paused
+            ? `Paused — new orders are refused until ${snapshot.shop.pause.resumesAt ?? "you resume"}. Pickups and refunds still work.`
+            : "Pausing refuses new orders (pickups and refunds still work) and resumes automatically."}
+        </p>
       </Card>
 
       <section aria-label="Board items" className="flex flex-col gap-3">
@@ -98,26 +100,35 @@ export function BoardTab(ctx: OwnerCtx) {
         </div>
         <div>
           <label htmlFor="rules-text" className="mb-1 block font-medium">
-            Rules, in your own words
+            Replace your rules, in your own words
           </label>
           <textarea
             id="rules-text"
             value={rules}
             onChange={(event) => setRules(event.target.value)}
             rows={3}
+            placeholder={DEFAULT_RULE_TEXT}
             className="field"
             aria-describedby="rules-help"
           />
           <p id="rules-help" className="mt-1 text-sm text-muted">
-            Example: 24 hours' notice for cakes, max 10 per order, no discounts.
+            Your current rules are the chips above. Saving replaces all of them with what you type
+            here, so include everything you want to keep — for example: 24 hours' notice for cakes,
+            max 10 per order, no discounts.
           </p>
         </div>
         <Button
           tone="quiet"
-          disabled={busy}
-          onClick={() => void run(() => saveShopRules({ data: { text: rules } }))}
+          disabled={busy || !rules.trim()}
+          aria-busy={busy || undefined}
+          onClick={() =>
+            void (async () => {
+              const result = await run(() => saveShopRules({ data: { text: rules } }));
+              if (result?.ok) setRules("");
+            })()
+          }
         >
-          Save rules
+          {busy ? "Saving…" : "Replace rules with the text above"}
         </Button>
       </Card>
 
@@ -130,7 +141,11 @@ export function BoardTab(ctx: OwnerCtx) {
         <img
           src="/boards/opening.jpg"
           alt="Current sample chalkboard for Linden"
-          className="w-full rounded-xl border border-line"
+          width={1200}
+          height={1600}
+          loading="lazy"
+          decoding="async"
+          className="mx-auto w-full max-w-md rounded-xl border border-line"
         />
         <div>
           <label htmlFor="board-photo" className="mb-1 block font-medium">
@@ -142,11 +157,14 @@ export function BoardTab(ctx: OwnerCtx) {
             accept="image/*"
             capture="environment"
             className="field"
+            disabled={busy}
+            aria-describedby="board-photo-help"
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (!file) return;
               void (async () => {
                 setBusy(true);
+                setPhotoError("");
                 try {
                   const dataUrl = await shrink(file);
                   const result = await readBoard({ data: { dataUrl } });
@@ -155,18 +173,33 @@ export function BoardTab(ctx: OwnerCtx) {
                   setPendingItems(result.items ?? null);
                   ctx.toast("Photo read. Check the changes below before applying.");
                 } catch (err) {
-                  ctx.toast(err instanceof Error ? err.message : "Could not read that photo.");
+                  setPhotoError(err instanceof Error ? err.message : "Could not read that photo.");
                 } finally {
                   setBusy(false);
+                  event.target.value = "";
                 }
               })();
             }}
           />
+          <p id="board-photo-help" className="mt-1 text-sm text-muted">
+            {busy
+              ? "Reading the photo…"
+              : "Nothing changes until you check the list and tap Apply."}
+          </p>
+          {photoError ? (
+            <p role="alert" className="mt-1 font-medium text-danger">
+              {photoError} The board was not changed.
+            </p>
+          ) : null}
         </div>
         <img
           src="/boards/resync.jpg"
           alt="Later sample chalkboard: scone price up, soup crossed out"
-          className="w-full rounded-xl border border-line"
+          width={1200}
+          height={1600}
+          loading="lazy"
+          decoding="async"
+          className="mx-auto w-full max-w-md rounded-xl border border-line"
         />
         <Button
           tone="quiet"
@@ -194,8 +227,19 @@ export function BoardTab(ctx: OwnerCtx) {
             {pendingItems && diff.length > 0 ? (
               <Button
                 disabled={busy}
+                aria-busy={busy || undefined}
                 onClick={() =>
                   void (async () => {
+                    // Board may have changed since the compare (e.g. a sold-out
+                    // toggle): re-diff and make the owner re-check, never apply stale.
+                    const fresh = diffBoard(snapshot.products, pendingItems);
+                    if (JSON.stringify(fresh) !== JSON.stringify(diff)) {
+                      setDiff(fresh);
+                      ctx.toast(
+                        "The board changed since that compare, so the list below is updated. Check it before applying.",
+                      );
+                      return;
+                    }
                     const result = await run(() => commitBoard({ data: { items: pendingItems } }));
                     if (result?.ok) {
                       setDiff([]);
@@ -204,7 +248,7 @@ export function BoardTab(ctx: OwnerCtx) {
                   })()
                 }
               >
-                Apply these changes to the board
+                {busy ? "Applying…" : "Apply these changes to the board"}
               </Button>
             ) : null}
           </div>
@@ -280,6 +324,7 @@ function BoardRow({ product, ctx }: { product: ProductRow; ctx: OwnerCtx }) {
           aria-checked={!soldOut}
           aria-label={`${product.name} on sale`}
           disabled={busy}
+          aria-busy={busy || undefined}
           onClick={() => void setAvailable(soldOut, true)}
           className={`flex min-h-11 min-w-28 shrink-0 items-center justify-between gap-2 rounded-full border px-3 font-semibold disabled:opacity-50 ${
             soldOut ? "border-danger text-danger" : "border-ok text-ok"
@@ -297,12 +342,28 @@ function BoardRow({ product, ctx }: { product: ProductRow; ctx: OwnerCtx }) {
         </button>
       </div>
       <div>
-        <Button tone="quiet" aria-expanded={editing} onClick={() => setEditing((value) => !value)}>
+        <Button
+          tone="quiet"
+          aria-expanded={editing}
+          aria-controls={editing ? `edit-${product.id}` : undefined}
+          onClick={() => {
+            if (!editing) {
+              // Re-seed from the latest product, not the values at first render.
+              setName(product.name);
+              setPrice((product.priceCents / 100).toFixed(2));
+              setLead(String(product.leadHours));
+              setStock(String(product.stock));
+              setFormError("");
+            }
+            setEditing((value) => !value);
+          }}
+        >
           {editing ? "Close edit" : `Edit ${product.name}`}
         </Button>
       </div>
       {editing ? (
         <form
+          id={`edit-${product.id}`}
           className="flex flex-col gap-3 rounded-xl border border-line bg-bg p-3"
           onSubmit={(event) => {
             event.preventDefault();

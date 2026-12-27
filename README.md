@@ -6,7 +6,15 @@ Awning is the on-ramp for a shop that has no website and no catalog. It is not a
 
 Linden, the café in the demo, is sample data. It is not a real shop, and no real owner has run a day through Awning yet.
 
-## Status: Phase 0 (truth & safety)
+## Status: Phases 0–5 engineering done (wiring included); commercial validation not started
+
+Honest rating: **6.5/10 as a demo/engineering artefact, 2.5/10 as a
+product taking real orders.** Ledger/events/outbox, policy v2,
+waitlist persistence, scoped MCP keys, session revocation, decline/
+pause/partial-refund backends and security headers are now wired into
+the live path, and the eval suite has zero todos. Live payments, a
+second real shop, RLS, MFA, real WhatsApp and a pen test are not. Detail and blockers:
+[docs/hardening-phase5.md](docs/hardening-phase5.md).
 
 Awning is a working demo with a hardened money path, not a product taking real orders. What is true today:
 
@@ -15,19 +23,21 @@ Awning is a working demo with a hardened money path, not a product taking real o
 - **Orders are idempotent.** `place_order` takes a client-supplied idempotency key (reuse the same key on every retry; if omitted the server generates and returns one, but a retry without it cannot be deduped). A retry with the same key returns the original order instead of creating a second one; the same key with a different cart is rejected. Money-moving PayPal calls carry a `PayPal-Request-Id` derived deterministically from the shop, the idempotency key, and the operation, so it is stable across retries and restarts.
 - **Replay is quarantined.** Demo/Replay orders cannot overwrite live orders or refunds. If a live order cannot reach PayPal (for example, credentials are missing), it parks for attention instead of being marked captured — the ledger never claims money moved when it didn't.
 - **One sample shop.** Linden is hardcoded sample data. There is no onboarding, registry, or discovery yet, and buyer agents have no route to find a real shop. That is the next phase's problem, stated plainly.
+- **Phase 5 wiring is live.** Place/capture/refund write ledger + order_events + outbox atomically (single-statement CTEs), policy v2 decides with machine+human reasons, waitlist consent persists (hash-only contact), MCP keys are DB-scoped per shop, sessions check DB revocation + membership. Still not live: PayPal webhooks end-to-end (no keys), RLS, WhatsApp sending (fake adapter, notify rows park blocked).
+- **Security headers/CORS are live.** `src/start.ts` applies CSP/nosniff/frame/referrer headers (verified on the dev server 2026-12-27); MCP CORS is an exact-origin allowlist (`AWNING_CORS_ORIGINS`, unset = no browser grant).
 
 ## Engineering status (honest table)
 
 | Area | Done today | Deferred / not true yet |
 |---|---|---|
-| Money path | Client idempotency keys, stable `PayPal-Request-Id`, unique PayPal ids, capture/refund re-fetch verification, `needs_attention` parking ([ADR 0003](docs/adr/0003-idempotency.md)) | Live payments, per-shop merchant onboarding, ledger/outbox/webhooks/reconciliation ([ADR 0007](docs/adr/0007-ledger-outbox-webhooks.md), proposed) |
+| Money path | Client idempotency keys, stable `PayPal-Request-Id`, unique PayPal ids, capture/refund re-fetch verification, `needs_attention` parking ([ADR 0003](docs/adr/0003-idempotency.md)); ledger/outbox/webhook/reconciliation cores unit-tested (100% line coverage of money modules, [assessment](docs/hardening-phase5.md)) | Live payments (no sandbox keys connected — Replay only), per-shop merchant onboarding, wiring ledger/outbox/webhooks into the order path, PayPal webhook certificate verification |
 | Replay safety | Immutable order `mode`, replay quarantine, fail-closed parking, Replay labels ([ADR 0002](docs/adr/0002-replay-sandbox-live.md)) | Nightly real-sandbox smoke (create → approve → capture → refund), per-shop kill switch |
-| Auth | Owner-token gate, fail-closed production, redacted anonymous snapshot, demo fencing | RBAC, per-user identity/MFA, multi-tenancy + RLS, KMS credential encryption ([ADR 0006](docs/adr/0006-tenancy-rbac.md), proposed) |
+| Auth | Owner-token gate, fail-closed production, redacted anonymous snapshot, demo fencing; tenancy/RBAC + scoped API-key cores and migration 0005 | Enforcing RBAC/per-user identity/MFA on owner actions, multi-tenancy + RLS enabled and proven, KMS credential encryption ([ADR 0006](docs/adr/0006-tenancy-rbac.md)) |
 | Rules & matching | Deterministic `authorize()`, compiled rule chips, untrusted-text fencing ([ADR 0001](docs/adr/0001-deterministic-rules.md)) | Unparsed-rule reporting, dietary modifiers beyond nut-free, ambiguity detection — labelled eval todos, see [`evals/`](evals/README.md) |
-| Agent surface | MCP five tools, Cart-API-shaped issues, idempotent `place_order`, redacted `order_status` ([ADR 0005](docs/adr/0005-mcp-surface.md)) | Per-agent API keys/scopes, signed spend mandates (cap is parsed from query text today), CORS allowlist, shared-store rate limits |
+| Agent surface | MCP five tools, Cart-API-shaped issues, idempotent `place_order`, redacted `order_status`, optional MCP API key + shop allowlist, per-IP rate-limit brake (script-verified 429s) ([ADR 0005](docs/adr/0005-mcp-surface.md)); security-headers/CORS-allowlist module tested | Wiring headers + CORS allowlist into responses (wildcard `*` today), per-agent scopes, signed spend mandates (cap is parsed from query text today), shared-store rate limits, pen test |
 | Data | PGlite zero-config / Postgres when configured, numbered migrations, DB money CHECKs ([ADR 0004](docs/adr/0004-pglite-postgres.md)) | PITR backups + proven restore drill, retention/DSAR automation ([data map](docs/data-map.md)) |
-| Evals | Synthetic matching/rules/injection/vision fixtures run against real code (`src/lib/evals.test.ts`) | Real buyer phrasings, owner sentences, and chalkboard photos with consent; wiring evals into `npm test`/CI |
-| Product | Judge tour, demand-gap loop on sample data, board re-sync diff | Real shop onboarding, WhatsApp/QR channels, buyer identity + gap notifications, discovery/registry |
+| Evals & e2e | Synthetic matching/rules/injection/vision fixtures run against real code (`src/lib/evals.test.ts`, in `npm test`); scripted judge-tour equivalent + load/rate-limit probe (`npm run e2e:judge`, `npm run load:rate-limit`) | Real buyer phrasings, owner sentences, and chalkboard photos with consent; browser-level e2e (no Playwright yet — owner-gated steps are manual in the script) |
+| Product | Judge tour, demand-gap loop on sample data, board re-sync diff, `/healthz` + `/readyz` | Real shop onboarding, real WhatsApp (fake adapter today)/QR channels, buyer identity + gap notifications, discovery/registry |
 
 Decisions and their statuses: [`docs/adr/`](docs/adr/README.md).
 Threat model: [`docs/threat-model.md`](docs/threat-model.md).
@@ -68,8 +78,10 @@ Checks (the same ones CI runs):
 npm run typecheck
 npm run lint
 npm test
-node --experimental-strip-types --test src/lib/evals.test.ts  # eval fixtures; not in npm test yet
+node --experimental-strip-types --test src/lib/evals.test.ts  # eval fixtures only (also in npm test)
 npm run build   # ends with db:migrate, which skips without DATABASE_URL
+npm run e2e:judge        # scripted judge-tour equivalent vs a running demo (owner steps manual)
+npm run load:rate-limit  # MCP rate-limit brake check (localhost demo only)
 ```
 
 The eval suites in [`evals/`](evals/README.md) are synthetic golden
@@ -163,7 +175,7 @@ flowchart LR
   Orders --> PayPal
 ```
 
-TanStack Start (React + server functions), Tailwind, AG Grid community (catalog, demand gaps, agent ledger, blocked attempts), MCP via the official TypeScript SDK, PayPal REST sandbox. Data lives in Postgres when `DATABASE_URL` is set, otherwise embedded PGlite; schema comes from `migrations/*.sql`.
+TanStack Start (React + server functions), Tailwind, MCP via the official TypeScript SDK, PayPal REST sandbox. Data lives in Postgres when `DATABASE_URL` is set, otherwise embedded PGlite; schema comes from `migrations/*.sql`.
 
 The shape that matters: channels (in-app buyer, MCP) are adapters; the core is the catalogue truth (versioned board), the deterministic rules engine, the demand-gap signal, and the idempotent order/payment path. AI proposes — board extraction, matching, rule drafting — and code decides. Why it is shaped this way: [`docs/adr/`](docs/adr/README.md).
 
@@ -171,15 +183,16 @@ The shape that matters: channels (in-app buyer, MCP) are adapters; the core is t
 
 Deliberately not built yet, in rough order:
 
-- Real (live) PayPal payments and per-shop merchant onboarding
-- Full RBAC (owner/staff/buyer-agent roles) beyond the Phase 0 owner-token gate
-- Multi-tenancy with row-level security (today: one sample shop)
+- Real (live) PayPal payments and per-shop merchant onboarding — blocked on sandbox keys even for a real sandbox capture
+- Enforced RBAC + per-user identity/MFA beyond the Phase 0 owner-token gate (cores exist)
+- Multi-tenancy with row-level security enabled and proven (today: one sample shop)
 - Envelope encryption with KMS for shop credentials
-- PayPal webhooks as the source of truth for payment state (today: API responses + re-fetch)
-- Append-only double-entry ledger and reconciliation
+- Wiring the ledger/outbox/webhook/reconciliation cores into the order path; PayPal webhook certificate verification
+- Wiring security headers + CORS allowlist into responses (module done, see docs/hardening-phase5.md)
 - Nightly real-sandbox smoke test (create → approve → capture → refund) in CI
 - Buyer identity and notification, so a demand gap can actually close the loop
-- Shop discovery/registry and the channels owners already use (WhatsApp first)
+- Shop discovery/registry and the channels owners already use (real WhatsApp first; fake adapter today)
+- An external penetration test before any live money
 
 ## Contributing & security
 

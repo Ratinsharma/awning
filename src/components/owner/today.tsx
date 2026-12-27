@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ApprovalCard, Button, Card, EmptyState, Note } from "@/components/bits";
 import { DataTable } from "@/components/tables";
-import { approveOwnerStep, placeOrder, refundPayment, trackPickup } from "@/lib/awning.functions";
+import { approveOwnerStep, declineOwnerStep, placeOrder, refundPayment, trackPickup } from "@/lib/awning.functions";
 import { euros } from "@/lib/money";
 import type { OrderRow } from "@/lib/shop.server";
 import { approvalCopy, linesText, plainStatus, whenText, whoText } from "./format";
@@ -13,7 +13,6 @@ const PICKUP = ["captured", "tracked"];
 export function TodayTab(ctx: OwnerCtx) {
   const { snapshot } = ctx;
   const [busyId, setBusyId] = useState("");
-  const [declined, setDeclined] = useState<Record<string, string>>({});
   const waiting = snapshot.orders.filter((order) => NEEDS_OK.includes(order.status));
   const pickup = snapshot.orders.filter((order) => PICKUP.includes(order.status));
   const paidCents = pickup.reduce((sum, order) => sum + order.totalCents, 0);
@@ -43,8 +42,9 @@ export function TodayTab(ctx: OwnerCtx) {
                     placeOrder({ data: { query: "12 pots of tea", agentName: "owner" } }),
                   )
                 }
+                aria-busy={busyId === "demo" || undefined}
               >
-                See an example: order 12 teas
+                {busyId === "demo" ? "Ordering…" : "See an example: order 12 teas"}
               </Button>
             }
           >
@@ -54,7 +54,6 @@ export function TodayTab(ctx: OwnerCtx) {
         ) : (
           waiting.map((order) => {
             const copy = approvalCopy(order);
-            const declineReason = declined[order.id];
             return (
               <div key={order.id} className="flex flex-col gap-2">
                 <ApprovalCard
@@ -68,21 +67,10 @@ export function TodayTab(ctx: OwnerCtx) {
                   onApprove={() =>
                     void act(order.id, () => approveOwnerStep({ data: { orderId: order.id } }))
                   }
-                  onEdit={() =>
-                    setDeclined((prev) => ({
-                      ...prev,
-                      [order.id]:
-                        "Editing the quantity or pickup time isn't wired up behind the scenes yet, so nothing was changed. Approve as-is, or leave it waiting and sort it with the customer directly.",
-                    }))
-                  }
+                  editUnavailable="Editing the quantity or pickup time isn't available in this screen yet."
                   onDecline={() =>
-                    setDeclined((prev) => ({
-                      ...prev,
-                      [order.id]:
-                        "Not sent yet: declining isn't wired up behind the scenes, so this order is still waiting. Approving works; to refuse for now, leave it here and tell the customer directly.",
-                    }))
+                    void act(order.id, () => declineOwnerStep({ data: { orderId: order.id } }))
                   }
-                  declineNote={declineReason}
                 />
               </div>
             );
@@ -160,17 +148,19 @@ function PickupCard({
           <Button
             tone="quiet"
             disabled={busy}
+            aria-busy={busy || undefined}
             onClick={() => void act(order.id, () => trackPickup({ data: { orderId: order.id } }))}
           >
-            Mark ready for pickup
+            {busy ? "Working…" : "Mark ready for pickup"}
           </Button>
         ) : null}
         <Button
           tone="quiet"
           disabled={busy}
+          aria-busy={busy || undefined}
           onClick={() => void act(order.id, () => refundPayment({ data: { orderId: order.id } }))}
         >
-          Ask to refund {euros(order.totalCents)}
+          {busy ? "Working…" : `Ask to refund ${euros(order.totalCents)}`}
         </Button>
       </div>
       <Note>A refund still needs your OK on its own card before any money moves.</Note>

@@ -201,3 +201,93 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
     return result;
   }
 }
+
+/* ---------------- DB store (migration 0005 `api_keys`) ----------------
+ * Live MCP auth (src/lib/mcp.server.ts) and owner mint/revoke/list
+ * (src/lib/awning.functions.ts) run through this adapter. Structural Sql
+ * port, same rationale as session.ts. */
+
+export interface ApiKeySql {
+  query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
+}
+
+type ApiKeyRow = {
+  id: string; shop_id: string; name: string; prefix: string; key_hash: string;
+  scopes: unknown; created_at: unknown; expires_at: unknown;
+  revoked_at: unknown; last_used_at: unknown;
+};
+
+function isoOrNull(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+export function apiKeyRecordFromRow(row: ApiKeyRow): ApiKeyRecord {
+  const scopes = Array.isArray(row.scopes)
+    ? row.scopes.map(String)
+    : String(row.scopes ?? "").replace(/^{|}$/g, "").split(",").filter(Boolean);
+  return {
+    id: String(row.id), shopId: String(row.shop_id), name: String(row.name ?? ""),
+    prefix: String(row.prefix), keyHash: String(row.key_hash),
+    scopes: scopes.filter(isValidScope),
+    createdAt: isoOrNull(row.created_at) ?? new Date(0).toISOString(),
+    expiresAt: isoOrNull(row.expires_at), revokedAt: isoOrNull(row.revoked_at),
+    lastUsedAt: isoOrNull(row.last_used_at),
+  };
+}
+
+const API_KEY_COLUMNS =
+  "id, shop_id, name, prefix, key_hash, scopes, created_at, expires_at, revoked_at, last_used_at";
+
+export class DbApiKeyStore implements ApiKeyStore {
+  private sql: ApiKeySql;
+  constructor(sql: ApiKeySql) { this.sql = sql; }
+
+  async put(record: ApiKeyRecord): Promise<void> {
+    await this.sql.query(
+      `insert into api_keys (id, shop_id, name, prefix, key_hash, scopes, created_at, expires_at, revoked_at, last_used_at)
+       values ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10)`,
+      [record.id, record.shopId, record.name, record.prefix, record.keyHash,
+       `{${record.scopes.join(",")}}`, record.createdAt, record.expiresAt,
+       record.revokedAt, record.lastUsedAt],
+    );
+  }
+
+  async findByPrefix(prefix: string): Promise<ApiKeyRecord | null> {
+    const rows = await this.sql.query<ApiKeyRow>(
+      `select ${API_KEY_COLUMNS} from api_keys where prefix = $1 limit 1`, [prefix],
+    );
+    return rows[0] ? apiKeyRecordFromRow(rows[0]) : null;
+  }
+
+  async update(record: ApiKeyRecord): Promise<void> {
+    await this.sql.query(
+      `update api_keys set name = $2, scopes = $3::text[], expires_at = $4,
+         revoked_at = $5, last_used_at = $6 where id = $1`,
+      [record.id, record.name, `{${record.scopes.join(",")}}`,
+       record.expiresAt, record.revokedAt, record.lastUsedAt],
+    );
+  }
+
+  async listForShop(shopId: string): Promise<ApiKeyRecord[]> {
+    const rows = await this.sql.query<ApiKeyRow>(
+      `select ${API_KEY_COLUMNS} from api_keys where shop_id = $1 order by created_at desc`,
+      [shopId],
+    );
+    return rows.map(apiKeyRecordFromRow);
+  }
+
+  /** Verify against DB + stamp last_used_at on success (best-effort stamp). */
+  async verify(plaintext: string, options: VerifyApiKeyOptions = {}): Promise<ApiKeyVerifyResult> {
+    const prefix = parseApiKeyPrefix(plaintext);
+    const record = prefix ? await this.findByPrefix(prefix) : null;
+    const result = verifyApiKey(plaintext, record, options);
+    if (result.ok) {
+      const touched = { ...result.record, lastUsedAt: (options.now ?? new Date()).toISOString() };
+      try { await this.update(touched); } catch { /* stamp must not fail auth */ }
+      return { ok: true, record: touched };
+    }
+    return result;
+  }
+}

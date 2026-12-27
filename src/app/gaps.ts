@@ -3,6 +3,10 @@ import { normName, titleQuery, type BoardItem } from "@/lib/diff";
 import { createCatalogProduct, getSandboxCreds } from "@/lib/paypal.server";
 import { insertProduct, loadSnapshot, logEvent } from "@/infra/db/shop-repo";
 import { skuFor } from "./catalog";
+import { normaliseGap } from "@/domain/gap";
+import { enqueueOutboxRows } from "@/infra/money/outbox";
+import { eligibleWaiters } from "./waitlist";
+import { drainInternalOutbox } from "./order-shared";
 import { log } from "./log";
 import { resolveShopSlug, type Action } from "./types";
 
@@ -15,12 +19,12 @@ import { resolveShopSlug, type Action } from "./types";
  * called from this layer; the tokenless judge demo passes explicit
  * demo values from awning.functions.ts instead.
  *
- * Waitlist/notify: demand_gaps has no waitlist/contact/conversion
- * columns yet (migration owned elsewhere). On success we emit a
- * structured `gap.converted` log line + agent_event as the attribution
- * record; integrator wiring: when 0004/0005 adds e.g.
- * demand_gaps.converted_product_id / converted_at and a waitlist table,
- * record them here and notify waiters from this point.
+ * Waitlist/notify (Phase 5-A): on fill, eligible waitlist_entries
+ * (granted, unexpired, not opted out/notified) get one deterministic
+ * waitlist.notify outbox row each and demand_gaps records
+ * converted_product_id/converted_at (0006). Delivery parks as blocked
+ * until WhatsApp/email credentials + contact envelope encryption exist
+ * (contacts are hash-only); notified_at is set only by a real send.
  */
 export type AddFromGapInput = {
   priceCents?: number;
@@ -33,8 +37,8 @@ export type AddFromGapInput = {
 export async function addFromGap(gapId: string, input: AddFromGapInput = {}): Promise<Action> {
   const shop = resolveShopSlug(input.shopSlug);
   const sql = await getSql();
-  const gaps = await sql<{ id: string; query: string; status: string; asks: number }>`
-    select id, query, status, asks from demand_gaps where id = ${gapId} and shop_id = ${shop}`;
+  const gaps = await sql<{ id: string; query: string; status: string; asks: number; normalised_key: string | null }>`
+    select id, query, status, asks, normalised_key from demand_gaps where id = ${gapId} and shop_id = ${shop}`;
   const gap = gaps[0];
   if (!gap) return { ok: false, summary: "That gap is gone.", snapshot: await loadSnapshot(shop) };
   if (gap.status === "filled")
@@ -88,7 +92,24 @@ export async function addFromGap(gapId: string, input: AddFromGapInput = {}): Pr
     }
     log("info", "gap.converted", { shop, gapId: gap.id, asks: gap.asks, sku, productId: id });
   }
-  await sql`update demand_gaps set status = 'filled', updated_at = now() where id = ${gap.id}`;
+  const product = (await loadSnapshot(shop)).products.find(
+    (row) => normName(row.name) === normName(name),
+  );
+  await sql`update demand_gaps set status = 'filled', updated_at = now(),
+    converted_product_id = coalesce(${product?.id ?? null}, converted_product_id),
+    converted_at = coalesce(converted_at, now())
+    where id = ${gap.id}`;
+  const gapKey = gap.normalised_key ?? normaliseGap(gap.query);
+  const waiters = await eligibleWaiters(sql, shop, gapKey);
+  const enqueued = await enqueueOutboxRows(sql, waiters.map((waiter) => ({
+    id: `ob_waitlist_${waiter.id}`,
+    shopId: shop,
+    kind: "waitlist.notify",
+    payload: { waitlistId: waiter.id, gapId: gap.id, gapKey, itemName: name,
+      channel: waiter.contactChannel },
+  })));
+  log("info", "gap.waitlist_notify_enqueued", { shop, gapId: gap.id, waiters: waiters.length, enqueued });
+  await drainInternalOutbox(sql);
   await logEvent(sql, shop, "owner", "added", name);
   return { ok: true, summary: `${name} is on the board.`, snapshot: await loadSnapshot(shop) };
 }

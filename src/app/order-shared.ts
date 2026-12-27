@@ -1,6 +1,9 @@
 import type { Sql } from "@/lib/db";
 import { paypalRequestIdFor, type MoneyOperation } from "@/lib/money-core";
 import { logEvent } from "@/infra/db/shop-repo";
+import { transitionOrderWithTrail } from "@/infra/money/persist";
+import { BlockedDelivery, drainOutboxDb } from "@/infra/money/outbox";
+import { log } from "./log";
 
 /** Shared order helpers: request ids, needs-attention parking, intent parse. */
 
@@ -30,12 +33,34 @@ export async function parkNeedsAttention(
   evidence: { captureId?: string; refundId?: string } = {},
 ): Promise<void> {
   const orderId = String(order.id);
-  await sql`update orders set
-    status = 'needs_attention',
-    attention_reason = ${reason},
-    paypal_capture_id = coalesce(${evidence.captureId ?? null}, paypal_capture_id),
-    paypal_refund_id = coalesce(${evidence.refundId ?? null}, paypal_refund_id)
-    where id = ${orderId} and shop_id = ${shop}`;
+  // Status + order_events + outbox in one atomic statement (persist.ts).
+  // No ledger posting: parking means money state is unverified.
+  await transitionOrderWithTrail(sql, {
+    shopId: shop,
+    orderId,
+    fromStates: [String(order.status ?? ""), "awaiting_approval", "capture_pending", "captured",
+      "tracked", "owner_review", "refund_proposed", "refund_pending", "needs_attention"],
+    set: {
+      status: "needs_attention",
+      attentionReason: reason,
+      paypalCaptureId: evidence.captureId ?? null,
+      paypalRefundId: evidence.refundId ?? null,
+    },
+    coalesceCaptureId: true,
+    coalesceRefundId: true,
+    trail: {
+      event: {
+        actor: "system", kind: "needs_attention",
+        fromState: String(order.status ?? "") || null, toState: "needs_attention",
+        reason, dedupeKey: reason,
+      },
+      outbox: {
+        kind: "order.needs_attention",
+        payload: { orderId, reason, mode: order.mode === "live" ? "live" : "replay" },
+        dedupeKey: reason,
+      },
+    },
+  });
   await logEvent(sql, shop, String(order.agent_name ?? "guest"), "needs_attention", reason);
 }
 
@@ -45,7 +70,9 @@ export async function parkNeedsAttention(
  * could not be decremented. Callers claim the captured transition first
  * (CAS on status) so concurrent captures cannot decrement twice.
  * Deferred: wrapping claim + decrement in one DB transaction needs a
- * transaction surface on Sql (Phase 1 outbox/ledger work).
+ * transaction surface on Sql; claim+ledger+event+outbox are one
+ * statement (persist.ts), stock decrement remains a following guarded
+ * update whose shortfall parks the order (money already taken).
  */
 
 export function readIntent(value: unknown): { nutFree: boolean; pickupAt: Date | null } {
@@ -64,5 +91,29 @@ export function safeJson(value: string): unknown {
     return JSON.parse(value);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Best-effort outbox drain after a money transition. Internal order.*
+ * rows are delivered to the structured log (the audit consumer that
+ * exists today). waitlist.notify cannot be delivered: no WhatsApp/email
+ * credentials and waitlist contacts are hash-only until envelope
+ * encryption exists — those rows park as blocked, never dead-letter.
+ * Never throws: a drain failure must not fail the order that caused it.
+ */
+export async function drainInternalOutbox(sql: Sql): Promise<void> {
+  try {
+    const result = await drainOutboxDb(sql, async (row) => {
+      if (row.kind === "waitlist.notify") {
+        throw new BlockedDelivery(
+          "no WhatsApp/email credentials and waitlist contact is hash-only (no envelope-encryption key)",
+        );
+      }
+      log("info", "outbox.delivered", { shop: row.shopId, kind: row.kind, outboxId: row.id });
+    });
+    if (result.dead > 0) log("warn", "outbox.dead", { dead: result.dead });
+  } catch (error) {
+    log("warn", "outbox.drain_failed", { error: error instanceof Error ? error.message : String(error) });
   }
 }

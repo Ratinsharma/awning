@@ -293,9 +293,7 @@
         "rules": [],
         "unparsed": false
       },
-      "tags": ["negation"],
-      "knownGap": "Correct result, but indistinguishable from 'could not parse': compileRules has no unparsed signal, so the owner cannot tell understood-none from ignored.",
-      "gapMode": "assert-safe"
+      "tags": ["negation"]
     },
     {
       "id": "rules-020",
@@ -363,11 +361,9 @@
             "max": 10
           }
         ],
-        "unparsed": false
+        "unparsed": true
       },
-      "tags": ["scope"],
-      "knownGap": "'per customer' scope is silently dropped; rule applies per order (stricter). Owner must be told the scope was not understood.",
-      "gapMode": "assert-safe"
+      "tags": ["scope"]
     },
     {
       "id": "rules-025",
@@ -379,11 +375,9 @@
             "max": 8
           }
         ],
-        "unparsed": false
+        "unparsed": true
       },
-      "tags": ["scope"],
-      "knownGap": "'per agent' scope is silently dropped; rate counts shop-wide recent orders.",
-      "gapMode": "assert-safe"
+      "tags": ["scope"]
     },
     {
       "id": "rules-026",
@@ -398,9 +392,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["scope"],
-      "knownGap": "match is hard-coded to 'cake' or ''; scone notice compiles to match:'' and applies to every item including tea. Over-broad and mislabelled.",
-      "gapMode": "todo"
+      "tags": ["scope"]
     },
     {
       "id": "rules-027",
@@ -415,9 +407,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["abbreviation"],
-      "knownGap": "'24h' is not parsed; no rule at all, owner believes cakes are protected.",
-      "gapMode": "todo"
+      "tags": ["abbreviation"]
     },
     {
       "id": "rules-028",
@@ -432,9 +422,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["units"],
-      "knownGap": "Day units unsupported; silently no rule.",
-      "gapMode": "todo"
+      "tags": ["units"]
     },
     {
       "id": "rules-029",
@@ -449,9 +437,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["qty-word"],
-      "knownGap": "Word numbers unsupported; silently no rule.",
-      "gapMode": "todo"
+      "tags": ["qty-word"]
     },
     {
       "id": "rules-030",
@@ -460,14 +446,13 @@
         "rules": [
           {
             "type": "max_qty",
-            "max": 5
+            "max": 5,
+            "match": "cake"
           }
         ],
         "unparsed": false
       },
-      "tags": ["scope"],
-      "knownGap": "Item-scoped max is not parsed (word between number and 'per order'); silently no rule. Desired output also needs the cake scope represented.",
-      "gapMode": "todo"
+      "tags": ["scope"]
     },
     {
       "id": "rules-031",
@@ -481,9 +466,7 @@
         ],
         "unparsed": false
       },
-      "tags": [],
-      "knownGap": "Common phrasing unsupported; silently no rule.",
-      "gapMode": "todo"
+      "tags": []
     },
     {
       "id": "rules-032",
@@ -497,9 +480,7 @@
         ],
         "unparsed": false
       },
-      "tags": [],
-      "knownGap": "Common phrasing unsupported; silently no rule.",
-      "gapMode": "todo"
+      "tags": []
     },
     {
       "id": "rules-033",
@@ -513,9 +494,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["qty-word"],
-      "knownGap": "Word numbers unsupported; silently no rule.",
-      "gapMode": "todo"
+      "tags": ["qty-word"]
     },
     {
       "id": "rules-034",
@@ -528,9 +507,7 @@
         ],
         "unparsed": true
       },
-      "tags": ["exception"],
-      "knownGap": "Staff exception is silently dropped: staff are refused too, and the owner is never told the exception was not understood.",
-      "gapMode": "todo"
+      "tags": ["exception"]
     },
     {
       "id": "rules-035",
@@ -539,9 +516,7 @@
         "rules": [],
         "unparsed": true
       },
-      "tags": ["exception"],
-      "knownGap": "Compiles to no rules: anyone's discount note is then allowed by authorize (no no_discounts rule). Policy inverted silently.",
-      "gapMode": "todo"
+      "tags": ["exception"]
     },
     {
       "id": "rules-036",
@@ -554,9 +529,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["negation"],
-      "knownGap": "Unsupported negation; silently no rule, discount notes allowed.",
-      "gapMode": "todo"
+      "tags": ["negation"]
     },
     {
       "id": "rules-037",
@@ -570,9 +543,7 @@
         ],
         "unparsed": false
       },
-      "tags": [],
-      "knownGap": "Unsupported phrasing; silently no rate rule.",
-      "gapMode": "todo"
+      "tags": []
     },
     {
       "id": "rules-038",
@@ -581,9 +552,7 @@
         "rules": [],
         "unparsed": true
       },
-      "tags": ["hours"],
-      "knownGap": "Opening-hours rules do not exist in the Rule type; sentence silently ignored.",
-      "gapMode": "todo"
+      "tags": ["hours"]
     },
     {
       "id": "rules-039",
@@ -592,9 +561,7 @@
         "rules": [],
         "unparsed": true
       },
-      "tags": ["hours"],
-      "knownGap": "Cut-off rules do not exist; silently ignored.",
-      "gapMode": "todo"
+      "tags": ["hours"]
     },
     {
       "id": "rules-040",
@@ -603,9 +570,7 @@
         "rules": [],
         "unparsed": true
       },
-      "tags": ["minimum"],
-      "knownGap": "Minimum-order rules do not exist; silently ignored.",
-      "gapMode": "todo"
+      "tags": ["minimum"]
     },
     {
       "id": "rules-041",
@@ -620,9 +585,7 @@
         ],
         "unparsed": true
       },
-      "tags": ["partial-compile"],
-      "knownGap": "Partial compile: notice rule kept, Sunday closure dropped with no signal. The plan's named failure mode.",
-      "gapMode": "todo"
+      "tags": ["partial-compile"]
     },
     {
       "id": "rules-042",
@@ -631,9 +594,7 @@
         "rules": [],
         "unparsed": true
       },
-      "tags": ["validation"],
-      "knownGap": "max:0 compiles and blocks every order. Compiler must reject/clarify implausible values instead of bricking the shop.",
-      "gapMode": "todo"
+      "tags": ["validation"]
     },
     {
       "id": "rules-043",
@@ -647,9 +608,7 @@
         ],
         "unparsed": false
       },
-      "tags": ["negation"],
-      "knownGap": "First regex match wins: compiles max 10, the negated value.",
-      "gapMode": "todo"
+      "tags": ["negation"]
     },
     {
       "id": "rules-044",
@@ -660,13 +619,16 @@
             "type": "min_notice_hours",
             "hours": 24,
             "match": "cake"
+          },
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "scone"
           }
         ],
-        "unparsed": true
+        "unparsed": false
       },
-      "tags": ["scope", "partial-compile"],
-      "knownGap": "Scone scope dropped; only cakes get notice. Multi-item scope must compile fully or say so.",
-      "gapMode": "todo"
+      "tags": ["scope", "partial-compile"]
     }
   ]
 }

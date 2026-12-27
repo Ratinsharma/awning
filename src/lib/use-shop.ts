@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getShop } from "./awning.functions";
 import type { ShopSnapshot } from "./shop.server";
 
@@ -9,23 +9,33 @@ export function useShop() {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
+  // Sequence guard: only the newest load may land. A slow refresh started
+  // before an action must not overwrite that action's fresher snapshot.
+  const seq = useRef(0);
 
   const apply = useCallback((next: ShopSnapshot) => {
+    seq.current += 1;
     setSnapshot(next);
     setError("");
     setLoadedAt(Date.now());
   }, []);
 
   const refresh = useCallback(async () => {
+    const mine = ++seq.current;
     setPending(true);
     try {
-      apply(await getShop());
+      const next = await getShop();
+      if (seq.current !== mine) return;
+      setSnapshot(next);
+      setError("");
+      setLoadedAt(Date.now());
     } catch (err) {
+      if (seq.current !== mine) return;
       setError(err instanceof Error ? err.message : "The shop didn't load.");
     } finally {
-      setPending(false);
+      if (seq.current === mine) setPending(false);
     }
-  }, [apply]);
+  }, []);
 
   useEffect(() => {
     // Payment secrets are no longer kept in browser storage (plan §3):

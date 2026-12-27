@@ -10,7 +10,8 @@ import {
 } from "@/lib/paypal.server";
 import { signBody } from "@/lib/sign";
 import { asLines, decrementStock, loadSnapshot, logEvent } from "@/infra/db/shop-repo";
-import { parkNeedsAttention, requestIdForOrder } from "./order-shared";
+import { drainInternalOutbox, parkNeedsAttention, requestIdForOrder } from "./order-shared";
+import { captureEntries, transitionOrderWithTrail } from "@/infra/money/persist";
 import { resolveShopSlug, type Action } from "./types";
 import { log } from "./log";
 
@@ -79,7 +80,13 @@ export async function captureShop(orderId: string, shopSlug?: string): Promise<A
     return { ok: false, summary: current.summary, snapshot: await loadSnapshot(shop), orderId };
   if (current.body.status === "CREATED") {
     if (order.status !== "awaiting_approval") {
-      await sql`update orders set status = 'awaiting_approval', attention_reason = null where id = ${orderId}`;
+      await transitionOrderWithTrail(sql, {
+        shopId: shop, orderId, fromStates: [String(order.status)],
+        set: { status: "awaiting_approval", attentionReason: null },
+        trail: { event: { actor: "system", kind: "awaiting_approval",
+          fromState: String(order.status), toState: "awaiting_approval",
+          reason: "paypal_order_created", dedupeKey: paypalOrderId } },
+      });
     }
     return {
       ok: false,
@@ -136,8 +143,18 @@ export async function captureShop(orderId: string, shopSlug?: string): Promise<A
     expectedCurrency: String(order.currency),
   });
   if (verdict.action === "pending") {
-    await sql`update orders set status = 'capture_pending', paypal_capture_id = ${capture.id},
-      attention_reason = ${verdict.reason} where id = ${orderId}`;
+    // No ledger posting while PENDING: money is not verified yet.
+    await transitionOrderWithTrail(sql, {
+      shopId: shop, orderId,
+      fromStates: ["awaiting_approval", "capture_pending", "needs_attention"],
+      set: { status: "capture_pending", paypalCaptureId: capture.id, attentionReason: verdict.reason },
+      trail: {
+        event: { actor: "system", kind: "capture_pending", toState: "capture_pending",
+          reason: verdict.reason, dedupeKey: capture.id },
+        outbox: { kind: "order.capture_pending",
+          payload: { orderId, captureId: capture.id, reason: verdict.reason }, dedupeKey: capture.id },
+      },
+    });
     return {
       ok: false,
       summary: `PayPal capture ${capture.id} is PENDING, not captured. Re-check capture later; do not release goods yet.`,
@@ -178,13 +195,25 @@ async function claimCaptured(
     captureId,
     ...(replay ? { replay: true } : {}),
   });
-  const claimed = await sql<{ id: string }>`
-    update orders set status = 'captured', paypal_capture_id = ${captureId},
-      cart_signature = ${receipt}, attention_reason = null
-    where id = ${orderId} and shop_id = ${shop}
-      and status in ('awaiting_approval', 'capture_pending', 'needs_attention')
-    returning id`;
-  if (claimed.length === 0) {
+  // Status CAS + ledger posting + order_event + outbox in ONE atomic
+  // statement (persist.ts): a lost CAS writes no trail, a won CAS cannot
+  // exist without its balanced ledger entries.
+  const totalCents = Number(order.total_cents);
+  const currency = String(order.currency);
+  const claimed = await transitionOrderWithTrail(sql, {
+    shopId: shop, orderId,
+    fromStates: ["awaiting_approval", "capture_pending", "needs_attention"],
+    set: { status: "captured", paypalCaptureId: captureId, cartSignature: receipt, attentionReason: null },
+    trail: {
+      ledger: captureEntries({ shopId: shop, orderId, amountCents: totalCents, currency, captureId, replay }),
+      event: { actor: "system", kind: "captured", fromState: String(order.status),
+        toState: "captured", reason: captureId, dedupeKey: captureId },
+      outbox: { kind: "order.captured",
+        payload: { orderId, captureId, totalCents, currency, mode: replay ? "replay" : "live" },
+        dedupeKey: captureId },
+    },
+  });
+  if (!claimed) {
     return { ok: true, summary: "Already captured.", snapshot: await loadSnapshot(shop), orderId };
   }
   const short = await decrementStock(sql, shop, asLines(order.lines_json));
@@ -198,6 +227,7 @@ async function claimCaptured(
     };
   }
   await logEvent(sql, shop, String(order.agent_name), "captured", captureId);
+  await drainInternalOutbox(sql);
   return {
     ok: true,
     summary: replay
@@ -263,7 +293,15 @@ export async function trackShop(orderId: string, shopSlug?: string): Promise<Act
       return { ok: false, summary: tracked.summary, snapshot: await loadSnapshot(shop), orderId };
     const trackerId =
       tracked.body.purchase_units?.[0]?.shipping?.trackers?.[0]?.id ?? trackingNumber;
-    await sql`update orders set status = 'tracked', tracking_number = ${trackingNumber}, tracker_id = ${trackerId} where id = ${orderId}`;
+    await transitionOrderWithTrail(sql, {
+      shopId: shop, orderId, fromStates: ["captured", "tracked"],
+      set: { status: "tracked", trackingNumber, trackerId },
+      trail: {
+        event: { actor: "owner", kind: "tracked", toState: "tracked", reason: trackerId, dedupeKey: trackerId },
+        outbox: { kind: "order.tracked", payload: { orderId, trackerId, mode: "live" }, dedupeKey: trackerId },
+      },
+    });
+    await drainInternalOutbox(sql);
     return {
       ok: true,
       summary: `Tracking ${trackerId}.`,
@@ -272,7 +310,15 @@ export async function trackShop(orderId: string, shopSlug?: string): Promise<Act
     };
   }
   const trackerId = `REPLAY-TRK-${trackingNumber}`;
-  await sql`update orders set status = 'tracked', tracking_number = ${trackingNumber}, tracker_id = ${trackerId} where id = ${orderId}`;
+  await transitionOrderWithTrail(sql, {
+    shopId: shop, orderId, fromStates: ["captured", "tracked"],
+    set: { status: "tracked", trackingNumber, trackerId },
+    trail: {
+      event: { actor: "owner", kind: "tracked", toState: "tracked", reason: trackerId, dedupeKey: trackerId },
+      outbox: { kind: "order.tracked", payload: { orderId, trackerId, mode: "replay" }, dedupeKey: trackerId },
+    },
+  });
+  await drainInternalOutbox(sql);
   return {
     ok: true,
     summary: `Replay tracking ${trackerId}.`,
@@ -314,7 +360,22 @@ export async function refundShop(orderId: string, shopSlug?: string): Promise<Ac
       orderId,
     };
   }
-  await sql`update orders set status = 'refund_proposed' where id = ${orderId}`;
+  const proposed = await transitionOrderWithTrail(sql, {
+    shopId: shop, orderId, fromStates: ["captured", "tracked"],
+    set: { status: "refund_proposed" },
+    trail: {
+      event: { actor: "agent", kind: "refund_proposed", fromState: String(order.status),
+        toState: "refund_proposed", reason: `full refund ${Number(order.total_cents)} ${String(order.currency)}` },
+      outbox: { kind: "order.refund_proposed",
+        payload: { orderId, totalCents: Number(order.total_cents), currency: String(order.currency),
+          mode: order.mode === "live" ? "live" : "replay" } },
+    },
+  });
+  if (!proposed) {
+    return { ok: true, summary: "Refund is waiting on the owner card.",
+      snapshot: await loadSnapshot(shop), orderId };
+  }
+  await drainInternalOutbox(sql);
   return {
     ok: true,
     summary: "Refund proposed. The owner approves it before PayPal is called.",

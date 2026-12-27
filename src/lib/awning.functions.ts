@@ -163,12 +163,37 @@ export const approveOwnerStep = createServerFn({ method: "POST" })
   });
 
 export const addGap = createServerFn({ method: "POST" })
-  .validator((data: { gapId: string }) => data)
+  .validator(
+    (data: { gapId: string; priceCents?: number; allergens?: string[]; shopSlug?: string }) => data,
+  )
   .handler(async ({ data }) => {
     const { requireOwner } = await import("./owner-gate.server");
     requireOwner();
     const { addFromGap } = await import("./shop.server");
-    return addFromGap(data.gapId);
+    if (data.priceCents != null && data.allergens != null) {
+      return addFromGap(data.gapId, {
+        priceCents: data.priceCents,
+        allergens: data.allergens,
+        shopSlug: data.shopSlug,
+      });
+    }
+    // Tokenless judge demo only: pass EXPLICIT demo values so the judge
+    // flow (addGap with gapId alone) keeps working without the core
+    // inventing a price/allergens. A real owner (token configured) must
+    // supply both — addFromGap then returns needs_owner_input.
+    // Integrator/UX: collect price+allergens in shop.tsx gap row and
+    // always send them; then this demo branch can go.
+    const { resolveGateConfig } = await import("./owner-gate");
+    const mode = resolveGateConfig(process.env).mode;
+    if (mode === "demo-explicit" || mode === "demo-implicit") {
+      return addFromGap(data.gapId, {
+        priceCents: 450,
+        allergens: ["egg", "dairy"],
+        detail: "Demo item added from an agent question (demo price/allergens).",
+        shopSlug: data.shopSlug,
+      });
+    }
+    return addFromGap(data.gapId, { shopSlug: data.shopSlug });
   });
 
 export const runAttack = createServerFn({ method: "POST" })

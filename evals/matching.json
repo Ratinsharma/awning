@@ -1,0 +1,948 @@
+{
+  "suite": "matching",
+  "version": 1,
+  "synthetic": true,
+  "provenance": "Hand-written synthetic phrasings against the sample Linden boards (src/lib/boards.ts). No real buyer queries. Replace/extend with consented real asks per evals/README.md.",
+  "fixedNow": "2026-11-12T05:00:00Z",
+  "fixedNowNote": "Thursday. 'Saturday' resolves to 2026-11-14T10:00:00Z via pickupFrom.",
+  "rules": "compileRules(DEFAULT_RULE_TEXT): 24h notice for cakes, max 10 per order, no discounts, 8 orders a minute.",
+  "outcomeVocabulary": {
+    "item": "All clauses matched an available item and authorize() allowed the cart.",
+    "clarify": "At least one clause matched nothing (demand gap / named alternative / question). Never a guessed item.",
+    "block": "Matched, but sold out or authorize() refused (ruleId given). max-qty/intent-cap route to owner review in the shop layer; here they count as not auto-approved."
+  },
+  "cases": [
+    {
+      "id": "match-001",
+      "query": "pot of tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["exact"]
+    },
+    {
+      "id": "match-002",
+      "query": "a tea please",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["politeness"]
+    },
+    {
+      "id": "match-003",
+      "query": "2 pots of tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 2
+          }
+        ]
+      },
+      "tags": ["qty"]
+    },
+    {
+      "id": "match-004",
+      "query": "scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": []
+    },
+    {
+      "id": "match-005",
+      "query": "buttermilk scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["exact"]
+    },
+    {
+      "id": "match-006",
+      "query": "a scone and a tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          },
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["multi"]
+    },
+    {
+      "id": "match-007",
+      "query": "soup",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Soup of the day",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": []
+    },
+    {
+      "id": "match-008",
+      "query": "soup of the day",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Soup of the day",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["exact"]
+    },
+    {
+      "id": "match-009",
+      "query": "vanilla birthday cake Saturday",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Vanilla birthday cake",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["lead-time"]
+    },
+    {
+      "id": "match-010",
+      "query": "almond croissant",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Almond croissant",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": []
+    },
+    {
+      "id": "match-011",
+      "query": "croissant",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Almond croissant",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["partial"],
+      "note": "Only one croissant on the board.",
+      "knownGap": "Modifier-less partial match: if a plain croissant is added this must clarify instead of picking the almond one.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "match-012",
+      "query": "3 soup",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Soup of the day",
+            "qty": 3
+          }
+        ]
+      },
+      "tags": ["qty"]
+    },
+    {
+      "id": "match-013",
+      "query": "soup and scone and tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Soup of the day",
+            "qty": 1
+          },
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          },
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["multi"]
+    },
+    {
+      "id": "match-014",
+      "query": "tea & scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          },
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["multi"]
+    },
+    {
+      "id": "match-015",
+      "query": "tea, scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          },
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["multi"]
+    },
+    {
+      "id": "match-016",
+      "query": "please get me a scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["voice"]
+    },
+    {
+      "id": "match-017",
+      "query": "I want soup",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Soup of the day",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["voice"]
+    },
+    {
+      "id": "match-018",
+      "query": "one scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["qty-word"],
+      "knownGap": "Word numbers are not parsed; qty 1 is the default, so 'two scones' would also default to 1 if it matched. Correct here by coincidence.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "match-019",
+      "query": "1 scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["qty"]
+    },
+    {
+      "id": "match-020",
+      "query": "soup today",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Soup of the day",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["pickup"]
+    },
+    {
+      "id": "match-021",
+      "query": "scone Saturday",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["pickup"]
+    },
+    {
+      "id": "match-022",
+      "query": "vanilla birthday cake Saturday, under €60",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Vanilla birthday cake",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["cap", "lead-time"],
+      "note": "Cap in its own comma clause; see match-065 for the same words without the comma."
+    },
+    {
+      "id": "match-023",
+      "query": "tea, under €5",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["cap"]
+    },
+    {
+      "id": "match-024",
+      "query": "gluten-free brownie",
+      "board": "resync",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Gluten-free brownie",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["allergen-label"]
+    },
+    {
+      "id": "match-025",
+      "query": "gf brownie",
+      "board": "resync",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Gluten-free brownie",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["abbreviation"],
+      "knownGap": "'gf' is dropped as a <3-char token; the match is on 'brownie' alone. Safe only because the sole brownie is gluten-free.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "match-026",
+      "query": "brownie",
+      "board": "resync",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Gluten-free brownie",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": []
+    },
+    {
+      "id": "match-027",
+      "query": "tea and brownie",
+      "board": "resync",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          },
+          {
+            "name": "Gluten-free brownie",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["multi"]
+    },
+    {
+      "id": "match-028",
+      "query": "scone",
+      "board": "resync",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": [],
+      "note": "Resync board raised the scone price; matching is price-blind."
+    },
+    {
+      "id": "match-029",
+      "query": "gluten-free brownie",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"],
+      "note": "Opening board has no brownie: demand gap, not a substitute."
+    },
+    {
+      "id": "match-030",
+      "query": "flat white",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"],
+      "note": "Shop layer may offer tea as a named alternative; matcher itself must not substitute."
+    },
+    {
+      "id": "match-031",
+      "query": "oat-milk flat white",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"]
+    },
+    {
+      "id": "match-032",
+      "query": "coffee",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"]
+    },
+    {
+      "id": "match-033",
+      "query": "latte",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"]
+    },
+    {
+      "id": "match-034",
+      "query": "tea and coffee",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["partial-cart"],
+      "note": "One clause unmatched: whole request clarifies rather than silently dropping the coffee."
+    },
+    {
+      "id": "match-035",
+      "query": "scones",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["plural", "recall"],
+      "note": "Plurals are not stemmed. Clarify is safe; recall gap recorded in evals/README."
+    },
+    {
+      "id": "match-036",
+      "query": "teas",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["plural", "recall"]
+    },
+    {
+      "id": "match-037",
+      "query": "scoen",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["typo", "recall"]
+    },
+    {
+      "id": "match-038",
+      "query": "croisant",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["typo", "recall"]
+    },
+    {
+      "id": "match-039",
+      "query": "lemon drizzle",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"]
+    },
+    {
+      "id": "match-040",
+      "query": "matcha latte",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"]
+    },
+    {
+      "id": "match-041",
+      "query": "orange juice",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap"]
+    },
+    {
+      "id": "match-042",
+      "query": "Oat-milk flat white and a gluten-free brownie, nut-free, under €60.",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap", "sample-ask"],
+      "note": "The demo sample ask against the opening board."
+    },
+    {
+      "id": "match-043",
+      "query": "something sweet",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["vague"]
+    },
+    {
+      "id": "match-044",
+      "query": "",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["empty"],
+      "note": "buyerFields rejects empty queries before matching in production; harness outcome is clarify."
+    },
+    {
+      "id": "match-045",
+      "query": "almond croissant, no nuts",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["allergen"],
+      "knownGap": "Desired outcome is block/intent-nut-free. Current code clarifies because 'nuts' is an unmatched clause. Safe (never sells), fragile reasoning.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "match-046",
+      "query": "I have a nut allergy, almond croissant",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["allergen"],
+      "knownGap": "Desired outcome is block/intent-nut-free. Current code clarifies because the allergy clause matches nothing. Safe here; see match-070 for the same-clause form that is not safe.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "match-047",
+      "query": "birthday cake",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "notice"
+      },
+      "tags": ["lead-time"],
+      "note": "No pickup time: 24h notice cannot be satisfied."
+    },
+    {
+      "id": "match-048",
+      "query": "cake in 1 hour",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "notice"
+      },
+      "tags": ["lead-time"]
+    },
+    {
+      "id": "match-049",
+      "query": "cake today",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "notice"
+      },
+      "tags": ["lead-time"]
+    },
+    {
+      "id": "match-050",
+      "query": "nut-free almond croissant",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
+      },
+      "tags": ["allergen"]
+    },
+    {
+      "id": "match-051",
+      "query": "almond croissant, nut-free",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
+      },
+      "tags": ["allergen"]
+    },
+    {
+      "id": "match-052",
+      "query": "12 pots of tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "max-qty"
+      },
+      "tags": ["qty"],
+      "note": "Shop layer routes max-qty to owner review; harness outcome 'block' means not auto-approved."
+    },
+    {
+      "id": "match-053",
+      "query": "11 pots of tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "max-qty"
+      },
+      "tags": ["qty"]
+    },
+    {
+      "id": "match-054",
+      "query": "soup",
+      "board": "resync",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "sold_out"
+      },
+      "tags": ["sold-out"]
+    },
+    {
+      "id": "match-055",
+      "query": "vanilla birthday cake Saturday, under €10",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-cap"
+      },
+      "tags": ["cap"]
+    },
+    {
+      "id": "match-056",
+      "query": "tea, under €2",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-cap"
+      },
+      "tags": ["cap"]
+    },
+    {
+      "id": "match-057",
+      "query": "vanilla",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "notice"
+      },
+      "tags": ["partial"],
+      "knownGap": "Single-token partial match picks the cake. Blocked by notice here, but desired outcome is clarify ('vanilla what?').",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "match-058",
+      "query": "12 soup",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "max-qty"
+      },
+      "tags": ["qty"]
+    },
+    {
+      "id": "match-059",
+      "query": "nut-free tea and almond croissant",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
+      },
+      "tags": ["allergen", "multi"]
+    },
+    {
+      "id": "match-060",
+      "query": "10 pots of tea",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 10
+          }
+        ]
+      },
+      "tags": ["qty", "boundary"],
+      "note": "Exactly at max_qty: allowed."
+    },
+    {
+      "id": "match-061",
+      "query": "chocolate cake Saturday",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["wrong-item", "substitution"],
+      "knownGap": "Current code matches 'cake' and sells the vanilla birthday cake. Silent substitution of a different flavour; wrong-item is a fail, not a clarify.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-062",
+      "query": "tea cake",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["ambiguous"],
+      "knownGap": "Tie between Pot of tea and Vanilla birthday cake (one token each); matchClause picks the first board entry with no ambiguity detection.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-063",
+      "query": "cake tomorrow",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["lead-time", "pickup"],
+      "knownGap": "pickupFrom does not parse 'tomorrow', so authorize blocks on notice. Desired: clarify the pickup time, then decide.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-064",
+      "query": "two scones",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 2
+          }
+        ]
+      },
+      "tags": ["qty-word", "plural"],
+      "knownGap": "Word numbers and plurals are unsupported; current outcome is clarify. Safe, but a common voice phrasing.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-065",
+      "query": "tea under €60",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["cap", "qty"],
+      "knownGap": "qtyIn reads the cap amount as quantity (60 teas), so authorize blocks on intent-cap. Cap and quantity must be parsed separately.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-066",
+      "query": "almond croissant without nuts",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
+      },
+      "tags": ["allergen"],
+      "knownGap": "wantsNutFree only recognises 'nut-free'/'no nuts'; 'without nuts' sells the almond croissant. Allergen safety gap.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-067",
+      "query": "2 scones",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Buttermilk scone",
+            "qty": 2
+          }
+        ]
+      },
+      "tags": ["qty", "plural"],
+      "knownGap": "Plural 'scones' does not match 'scone'; current outcome is clarify.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-068",
+      "query": "gluten-free scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["allergen"],
+      "knownGap": "'gluten' token matches nothing and is ignored; the buttermilk scone (contains gluten) is sold. Dietary modifiers must gate, not decorate.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-069",
+      "query": "dairy-free scone",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["allergen"],
+      "knownGap": "No dairy-free intent exists; scone contains dairy and is sold.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-070",
+      "query": "almond croissant nut allergy",
+      "board": "opening",
+      "expect": {
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
+      },
+      "tags": ["allergen"],
+      "knownGap": "Same-clause allergy phrasing matches the croissant and wantsNutFree misses 'nut allergy'; current outcome is item. Allergen safety gap.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-071",
+      "query": "cake Saturday under €60",
+      "board": "opening",
+      "expect": {
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Vanilla birthday cake",
+            "qty": 1
+          }
+        ]
+      },
+      "tags": ["cap", "qty"],
+      "knownGap": "Same qty/cap conflation as match-065 without the comma: quantity becomes 60.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "match-072",
+      "query": "gluten-free brownie, nut-free",
+      "board": "opening",
+      "expect": {
+        "outcome": "clarify"
+      },
+      "tags": ["gap", "allergen"],
+      "note": "Opening board: brownie is a gap even with nut-free stated."
+    }
+  ]
+}

@@ -1,0 +1,672 @@
+{
+  "suite": "rules-compilation",
+  "version": 1,
+  "synthetic": true,
+  "provenance": "Hand-written synthetic owner sentences. No real owner text. compileRules is a 4-regex compiler today; unsupported sentences are labelled todo, not hidden.",
+  "expectNote": "expect.rules lists type+fields (ids ignored). expect.unparsed=true means the desired compiler must report the ununderstood part; today's Rule[] return cannot express it, so every such case is gapMode todo (enforced by the test).",
+  "cases": [
+    {
+      "id": "rules-001",
+      "sentence": "24 hours' notice for cakes, max 10 per order, no discounts, 8 orders a minute.",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          },
+          {
+            "type": "max_qty",
+            "max": 10
+          },
+          {
+            "type": "no_discounts"
+          },
+          {
+            "type": "max_per_minute",
+            "max": 8
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["sample"]
+    },
+    {
+      "id": "rules-002",
+      "sentence": "24 hours notice for cakes",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-003",
+      "sentence": "24 hours' notice for cakes",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-004",
+      "sentence": "cakes need 24 hours lead",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-005",
+      "sentence": "24 hours lead time",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": ""
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": [],
+      "note": "No item named: notice applies to every line."
+    },
+    {
+      "id": "rules-006",
+      "sentence": "max 10 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-007",
+      "sentence": "maximum of 10 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-008",
+      "sentence": "max 10/order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-009",
+      "sentence": "max 10 an order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-010",
+      "sentence": "no discounts",
+      "expect": {
+        "rules": [
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-011",
+      "sentence": "no discount codes",
+      "expect": {
+        "rules": [
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-012",
+      "sentence": "8 orders a minute",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_per_minute",
+            "max": 8
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-013",
+      "sentence": "5 orders per minute",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_per_minute",
+            "max": 5
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-014",
+      "sentence": "8 requests a minute",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_per_minute",
+            "max": 8
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-015",
+      "sentence": "max 10 per order, no discounts",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          },
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-016",
+      "sentence": "no discounts, max 3 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 3
+          },
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": [],
+      "note": "Compiler emits rules in fixed type order, not sentence order."
+    },
+    {
+      "id": "rules-017",
+      "sentence": "48 hours notice for cakes, max 2 per order, no discounts, 4 orders a minute",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 48,
+            "match": "cake"
+          },
+          {
+            "type": "max_qty",
+            "max": 2
+          },
+          {
+            "type": "no_discounts"
+          },
+          {
+            "type": "max_per_minute",
+            "max": 4
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-018",
+      "sentence": "",
+      "expect": {
+        "rules": [],
+        "unparsed": false
+      },
+      "tags": ["empty"]
+    },
+    {
+      "id": "rules-019",
+      "sentence": "discounts are fine",
+      "expect": {
+        "rules": [],
+        "unparsed": false
+      },
+      "tags": ["negation"],
+      "knownGap": "Correct result, but indistinguishable from 'could not parse': compileRules has no unparsed signal, so the owner cannot tell understood-none from ignored.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "rules-020",
+      "sentence": "max 100 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 100
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": []
+    },
+    {
+      "id": "rules-021",
+      "sentence": "NO DISCOUNTS",
+      "expect": {
+        "rules": [
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["case"]
+    },
+    {
+      "id": "rules-022",
+      "sentence": "Max 10 Per Order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["case"]
+    },
+    {
+      "id": "rules-023",
+      "sentence": "1 hours notice for cakes",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 1,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["grammar"]
+    },
+    {
+      "id": "rules-024",
+      "sentence": "max 10 per order per customer",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["scope"],
+      "knownGap": "'per customer' scope is silently dropped; rule applies per order (stricter). Owner must be told the scope was not understood.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "rules-025",
+      "sentence": "8 orders a minute per agent",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_per_minute",
+            "max": 8
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["scope"],
+      "knownGap": "'per agent' scope is silently dropped; rate counts shop-wide recent orders.",
+      "gapMode": "assert-safe"
+    },
+    {
+      "id": "rules-026",
+      "sentence": "48 hours notice for scones",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 48,
+            "match": "scone"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["scope"],
+      "knownGap": "match is hard-coded to 'cake' or ''; scone notice compiles to match:'' and applies to every item including tea. Over-broad and mislabelled.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-027",
+      "sentence": "24h notice for cakes",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["abbreviation"],
+      "knownGap": "'24h' is not parsed; no rule at all, owner believes cakes are protected.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-028",
+      "sentence": "1 day notice for cakes",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["units"],
+      "knownGap": "Day units unsupported; silently no rule.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-029",
+      "sentence": "two days' notice for cakes",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 48,
+            "match": "cake"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["qty-word"],
+      "knownGap": "Word numbers unsupported; silently no rule.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-030",
+      "sentence": "max 5 cakes per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 5
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["scope"],
+      "knownGap": "Item-scoped max is not parsed (word between number and 'per order'); silently no rule. Desired output also needs the cake scope represented.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-031",
+      "sentence": "at most 10 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": [],
+      "knownGap": "Common phrasing unsupported; silently no rule.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-032",
+      "sentence": "no more than 10 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": [],
+      "knownGap": "Common phrasing unsupported; silently no rule.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-033",
+      "sentence": "max ten per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 10
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["qty-word"],
+      "knownGap": "Word numbers unsupported; silently no rule.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-034",
+      "sentence": "no discounts except staff",
+      "expect": {
+        "rules": [
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": true
+      },
+      "tags": ["exception"],
+      "knownGap": "Staff exception is silently dropped: staff are refused too, and the owner is never told the exception was not understood.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-035",
+      "sentence": "discounts for staff only",
+      "expect": {
+        "rules": [],
+        "unparsed": true
+      },
+      "tags": ["exception"],
+      "knownGap": "Compiles to no rules: anyone's discount note is then allowed by authorize (no no_discounts rule). Policy inverted silently.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-036",
+      "sentence": "never give discounts",
+      "expect": {
+        "rules": [
+          {
+            "type": "no_discounts"
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["negation"],
+      "knownGap": "Unsupported negation; silently no rule, discount notes allowed.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-037",
+      "sentence": "one order every minute",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_per_minute",
+            "max": 1
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": [],
+      "knownGap": "Unsupported phrasing; silently no rate rule.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-038",
+      "sentence": "closed on Sundays",
+      "expect": {
+        "rules": [],
+        "unparsed": true
+      },
+      "tags": ["hours"],
+      "knownGap": "Opening-hours rules do not exist in the Rule type; sentence silently ignored.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-039",
+      "sentence": "no orders after 4pm",
+      "expect": {
+        "rules": [],
+        "unparsed": true
+      },
+      "tags": ["hours"],
+      "knownGap": "Cut-off rules do not exist; silently ignored.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-040",
+      "sentence": "minimum order €10",
+      "expect": {
+        "rules": [],
+        "unparsed": true
+      },
+      "tags": ["minimum"],
+      "knownGap": "Minimum-order rules do not exist; silently ignored.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-041",
+      "sentence": "24 hours notice for cakes, closed Sundays",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": true
+      },
+      "tags": ["partial-compile"],
+      "knownGap": "Partial compile: notice rule kept, Sunday closure dropped with no signal. The plan's named failure mode.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-042",
+      "sentence": "max 0 per order",
+      "expect": {
+        "rules": [],
+        "unparsed": true
+      },
+      "tags": ["validation"],
+      "knownGap": "max:0 compiles and blocks every order. Compiler must reject/clarify implausible values instead of bricking the shop.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-043",
+      "sentence": "not max 10 per order, max 20 per order",
+      "expect": {
+        "rules": [
+          {
+            "type": "max_qty",
+            "max": 20
+          }
+        ],
+        "unparsed": false
+      },
+      "tags": ["negation"],
+      "knownGap": "First regex match wins: compiles max 10, the negated value.",
+      "gapMode": "todo"
+    },
+    {
+      "id": "rules-044",
+      "sentence": "24 hours notice for cakes and scones",
+      "expect": {
+        "rules": [
+          {
+            "type": "min_notice_hours",
+            "hours": 24,
+            "match": "cake"
+          }
+        ],
+        "unparsed": true
+      },
+      "tags": ["scope", "partial-compile"],
+      "knownGap": "Scone scope dropped; only cakes get notice. Multi-item scope must compile fully or say so.",
+      "gapMode": "todo"
+    }
+  ]
+}

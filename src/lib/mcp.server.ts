@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
@@ -10,7 +11,7 @@ function cors(response: Response): Response {
   headers.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
   headers.set(
     "access-control-allow-headers",
-    "content-type, accept, mcp-session-id, mcp-protocol-version, last-event-id",
+    "content-type, accept, mcp-session-id, mcp-protocol-version, last-event-id, x-awning-api-key, authorization",
   );
   headers.set("access-control-expose-headers", "mcp-session-id");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
@@ -39,13 +40,43 @@ function text(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
 }
 
-function shopServer(_slug: string) {
+/**
+ * MCP auth: if AWNING_MCP_API_KEY is set, every request must present it
+ * as `x-awning-api-key` or `Authorization: Bearer <key>` (constant-time
+ * compare). Unset = open, for the judge demo only, with a loud warning.
+ * Scopes: not yet split — one key grants browse/ask/quote/place_order/
+ * order_status. Deferred: per-shop keys + read vs order scopes
+ * (integrator: mint keys per shop, check scope per tool here).
+ * Shops: AWNING_SHOPS comma-list allowlist, default "linden" demo only;
+ * unknown slugs 404 rather than auto-creating a shop.
+ */
+let warnedOpenMcp = false;
+function mcpAuthorized(request: Request): boolean {
+  const expected = process.env.AWNING_MCP_API_KEY?.trim();
+  if (!expected) {
+    if (!warnedOpenMcp) {
+      warnedOpenMcp = true;
+      console.warn("[awning-mcp] AWNING_MCP_API_KEY unset: MCP endpoint is OPEN (demo only).");
+    }
+    return true;
+  }
+  const bearer = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const presented = request.headers.get("x-awning-api-key") || bearer || "";
+  const digest = (v: string) => createHash("sha256").update(v).digest();
+  return timingSafeEqual(digest(presented), digest(expected));
+}
+function knownShop(slug: string): boolean {
+  const allow = (process.env.AWNING_SHOPS || "linden").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return allow.includes(slug.toLowerCase());
+}
+
+function shopServer(slug: string) {
   const server = new McpServer({ name: "awning", version: "1.0.0" });
 
   server.registerTool(
     "browse_menu",
     { description: "List what this chalkboard shop can sell, with prices stored outside PayPal.", title: "Browse menu" },
-    async () => text(await menuForAgent()),
+    async () => text(await menuForAgent(slug)),
   );
 
   server.registerTool(
@@ -58,7 +89,7 @@ function shopServer(_slug: string) {
     async ({ query }) => {
       const buyer = buyerFields({ query, agentName: "mcp" });
       if (!buyer.ok) return text({ ok: false, summary: buyer.summary, untrusted_query: wrapUntrusted(String(query).slice(0, 500)) });
-      const result = await quoteShop(buyer.query, buyer.agentName, false);
+      const result = await quoteShop(buyer.query, buyer.agentName, false, slug);
       return text({ ...result.quote, untrusted_query: buyer.wrappedQuery });
     },
   );
@@ -73,7 +104,7 @@ function shopServer(_slug: string) {
     async ({ query, use_alternatives }) => {
       const buyer = buyerFields({ query, agentName: "mcp" });
       if (!buyer.ok) return text({ ok: false, summary: buyer.summary, untrusted_query: wrapUntrusted(String(query).slice(0, 500)) });
-      const result = await quoteShop(buyer.query, buyer.agentName, Boolean(use_alternatives));
+      const result = await quoteShop(buyer.query, buyer.agentName, Boolean(use_alternatives), slug);
       return text({ ...result.quote, untrusted_query: buyer.wrappedQuery });
     },
   );
@@ -107,6 +138,7 @@ function shopServer(_slug: string) {
         agentName: buyer.agentName,
         useAlternatives: Boolean(use_alternatives),
         idempotencyKey: idempotency_key,
+        shopSlug: slug,
       });
       return text({
         ok: result.ok,
@@ -133,7 +165,7 @@ function shopServer(_slug: string) {
       inputSchema: { order_id: z.string() },
     },
     async ({ order_id }) => {
-      const result = await orderStatus(order_id);
+      const result = await orderStatus(order_id, slug);
       if (!result.ok) return text(result);
       // Redact owner/buyer-sensitive fields: no notes, signatures,
       // PayPal capture/refund ids, or idempotency keys over MCP.
@@ -146,7 +178,8 @@ function shopServer(_slug: string) {
 }
 
 export async function handleShopMcp(slug: string, request: Request): Promise<Response> {
-  if (slug !== "linden") return json({ error: "Unknown shop." }, 404);
+  if (!knownShop(slug)) return json({ error: "Unknown shop." }, 404);
+  if (!mcpAuthorized(request)) return json({ error: "MCP API key required." }, 401);
   if (request.method === "POST" && mcpRateLimited(request)) return json({ error: "Rate limited. Retry shortly." }, 429);
   if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
   if (request.method === "GET" && !request.headers.get("accept")?.includes("text/event-stream")) {
@@ -155,6 +188,7 @@ export async function handleShopMcp(slug: string, request: Request): Promise<Res
       shop: slug,
       transport: "mcp-streamable-http",
       tools: ["browse_menu", "ask", "quote", "place_order", "order_status"],
+      auth: process.env.AWNING_MCP_API_KEY?.trim() ? "x-awning-api-key header required" : "open (demo)",
     });
   }
   try {

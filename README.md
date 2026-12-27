@@ -12,9 +12,28 @@ Awning is a working demo with a hardened money path, not a product taking real o
 
 - **Sandbox only. No real payment has ever moved.** PayPal calls target the sandbox, and until sandbox keys are connected, captures are labelled **Replay** — those ids are not PayPal payments.
 - **Owner actions are gated.** Prices, rules, approvals, refunds, and board changes require the owner token (`AWNING_OWNER_TOKEN`, minimum 16 characters). The one exception is the fenced demo: with `AWNING_DEMO_MODE=1` and no token set, the sample shop permits owner actions without the token so the tour below runs with zero setup. Production with neither token nor demo mode fails closed — owner actions are denied to everyone. Never enable demo mode on a deployment holding real data or real credentials. See [SECURITY.md](SECURITY.md).
-- **Orders are idempotent.** `place_order` requires a client-supplied idempotency key. A retry with the same key returns the original order instead of creating a second one; the same key with a different cart is rejected. Money-moving PayPal calls carry a `PayPal-Request-Id` derived deterministically from the shop, the idempotency key, and the operation, so it is stable across retries and restarts.
+- **Orders are idempotent.** `place_order` takes a client-supplied idempotency key (reuse the same key on every retry; if omitted the server generates and returns one, but a retry without it cannot be deduped). A retry with the same key returns the original order instead of creating a second one; the same key with a different cart is rejected. Money-moving PayPal calls carry a `PayPal-Request-Id` derived deterministically from the shop, the idempotency key, and the operation, so it is stable across retries and restarts.
 - **Replay is quarantined.** Demo/Replay orders cannot overwrite live orders or refunds. If a live order cannot reach PayPal (for example, credentials are missing), it parks for attention instead of being marked captured — the ledger never claims money moved when it didn't.
 - **One sample shop.** Linden is hardcoded sample data. There is no onboarding, registry, or discovery yet, and buyer agents have no route to find a real shop. That is the next phase's problem, stated plainly.
+
+## Engineering status (honest table)
+
+| Area | Done today | Deferred / not true yet |
+|---|---|---|
+| Money path | Client idempotency keys, stable `PayPal-Request-Id`, unique PayPal ids, capture/refund re-fetch verification, `needs_attention` parking ([ADR 0003](docs/adr/0003-idempotency.md)) | Live payments, per-shop merchant onboarding, ledger/outbox/webhooks/reconciliation ([ADR 0007](docs/adr/0007-ledger-outbox-webhooks.md), proposed) |
+| Replay safety | Immutable order `mode`, replay quarantine, fail-closed parking, Replay labels ([ADR 0002](docs/adr/0002-replay-sandbox-live.md)) | Nightly real-sandbox smoke (create → approve → capture → refund), per-shop kill switch |
+| Auth | Owner-token gate, fail-closed production, redacted anonymous snapshot, demo fencing | RBAC, per-user identity/MFA, multi-tenancy + RLS, KMS credential encryption ([ADR 0006](docs/adr/0006-tenancy-rbac.md), proposed) |
+| Rules & matching | Deterministic `authorize()`, compiled rule chips, untrusted-text fencing ([ADR 0001](docs/adr/0001-deterministic-rules.md)) | Unparsed-rule reporting, dietary modifiers beyond nut-free, ambiguity detection — labelled eval todos, see [`evals/`](evals/README.md) |
+| Agent surface | MCP five tools, Cart-API-shaped issues, idempotent `place_order`, redacted `order_status` ([ADR 0005](docs/adr/0005-mcp-surface.md)) | Per-agent API keys/scopes, signed spend mandates (cap is parsed from query text today), CORS allowlist, shared-store rate limits |
+| Data | PGlite zero-config / Postgres when configured, numbered migrations, DB money CHECKs ([ADR 0004](docs/adr/0004-pglite-postgres.md)) | PITR backups + proven restore drill, retention/DSAR automation ([data map](docs/data-map.md)) |
+| Evals | Synthetic matching/rules/injection/vision fixtures run against real code (`src/lib/evals.test.ts`) | Real buyer phrasings, owner sentences, and chalkboard photos with consent; wiring evals into `npm test`/CI |
+| Product | Judge tour, demand-gap loop on sample data, board re-sync diff | Real shop onboarding, WhatsApp/QR channels, buyer identity + gap notifications, discovery/registry |
+
+Decisions and their statuses: [`docs/adr/`](docs/adr/README.md).
+Threat model: [`docs/threat-model.md`](docs/threat-model.md).
+Runbooks: [money incidents](docs/runbooks/incident-money.md) ·
+[backup/restore](docs/runbooks/backup-restore.md) ·
+[deploy](docs/runbooks/deploy.md).
 
 ## Judge tour
 
@@ -49,8 +68,14 @@ Checks (the same ones CI runs):
 npm run typecheck
 npm run lint
 npm test
+node --experimental-strip-types --test src/lib/evals.test.ts  # eval fixtures; not in npm test yet
 npm run build   # ends with db:migrate, which skips without DATABASE_URL
 ```
+
+The eval suites in [`evals/`](evals/README.md) are synthetic golden
+fixtures (matching, rules compilation, injection, vision board text)
+run against the real code, with known gaps labelled as todos and
+counted in the output — no fake green.
 
 ## Configuration
 
@@ -106,9 +131,41 @@ The sample sentence is: 24 hours' notice for cakes, max 10 per order, no discoun
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  subgraph Channels["Channels (adapters)"]
+    Buyer["In-app buyer"]
+    MCP["MCP per shop<br/>browse_menu · ask · quote<br/>place_order · order_status"]
+    Owner["Owner console<br/>approval cards, board, gaps"]
+  end
+  subgraph Core["Core (deterministic, owned)"]
+    Gate["Owner-token gate<br/>redacted anonymous snapshot"]
+    Rules["Rules engine<br/>compileRules → authorize()"]
+    Match["Matching<br/>clauses → matchClause"]
+    Gaps["Demand gaps"]
+    Orders["Orders<br/>idempotency keys, immutable mode<br/>replay quarantine, needs_attention"]
+  end
+  subgraph AI["AI plane (proposes, never decides)"]
+    Vision["Vision: board photo → draft items"]
+  end
+  DB[("Postgres, or embedded<br/>PGlite when unconfigured")]
+  PayPal["PayPal sandbox<br/>(Replay when no keys)"]
+
+  Buyer --> Match
+  MCP --> Match
+  Match --> Rules
+  Match --> Gaps
+  Rules --> Orders
+  Owner --> Gate --> Orders
+  Vision -. "draft, owner confirms diff" .-> Owner
+  Orders --> DB
+  Gaps --> DB
+  Orders --> PayPal
+```
+
 TanStack Start (React + server functions), Tailwind, AG Grid community (catalog, demand gaps, agent ledger, blocked attempts), MCP via the official TypeScript SDK, PayPal REST sandbox. Data lives in Postgres when `DATABASE_URL` is set, otherwise embedded PGlite; schema comes from `migrations/*.sql`.
 
-The shape that matters: channels (in-app buyer, MCP) are adapters; the core is the catalogue truth (versioned board), the deterministic rules engine, the demand-gap signal, and the idempotent order/payment path. AI proposes — board extraction, matching, rule drafting — and code decides.
+The shape that matters: channels (in-app buyer, MCP) are adapters; the core is the catalogue truth (versioned board), the deterministic rules engine, the demand-gap signal, and the idempotent order/payment path. AI proposes — board extraction, matching, rule drafting — and code decides. Why it is shaped this way: [`docs/adr/`](docs/adr/README.md).
 
 ## Deferred
 
@@ -126,7 +183,7 @@ Deliberately not built yet, in rough order:
 
 ## Contributing & security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the money-path rules, and [SECURITY.md](SECURITY.md) for disclosure, demo-mode warnings, and owner-token guidance.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the money-path rules, and how to add eval fixtures/ADRs; [SECURITY.md](SECURITY.md) for disclosure, demo-mode warnings, and owner-token guidance; [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards; and [CHANGELOG.md](CHANGELOG.md) for what changed, phase by phase.
 
 ## License
 

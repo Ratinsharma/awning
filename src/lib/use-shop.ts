@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
-import { connectPayPal, getShop } from "./awning.functions";
+import { getShop } from "./awning.functions";
 import type { ShopSnapshot } from "./shop.server";
 
-const CREDS = "awning-sandbox";
+const LEGACY_CREDS = "awning-sandbox";
 
 export function useShop() {
   const [snapshot, setSnapshot] = useState<ShopSnapshot | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
+  const [loadedAt, setLoadedAt] = useState<number | null>(null);
 
   const apply = useCallback((next: ShopSnapshot) => {
     setSnapshot(next);
     setError("");
+    setLoadedAt(Date.now());
   }, []);
 
   const refresh = useCallback(async () => {
+    setPending(true);
     try {
       apply(await getShop());
     } catch (err) {
@@ -25,36 +28,26 @@ export function useShop() {
   }, [apply]);
 
   useEffect(() => {
-    const raw = sessionStorage.getItem(CREDS);
-    const boot = async () => {
-      if (raw) {
-        try {
-          const creds = JSON.parse(raw) as { clientId?: string; secret?: string };
-          if (creds.clientId && creds.secret) {
-            const result = await connectPayPal({ data: { clientId: creds.clientId, secret: creds.secret } });
-            apply(result.snapshot);
-            if (!result.ok) sessionStorage.removeItem(CREDS);
-            setPending(false);
-            return;
-          }
-        } catch {
-          sessionStorage.removeItem(CREDS);
-        }
-      }
-      await refresh();
-    };
-    void boot();
-  }, [apply, refresh]);
+    // Payment secrets are no longer kept in browser storage (plan §3):
+    // clear any legacy copy instead of silently reconnecting with it.
+    try {
+      sessionStorage.removeItem(LEGACY_CREDS);
+    } catch {
+      /* storage unavailable */
+    }
+    void refresh();
+  }, [refresh]);
 
-  return { snapshot, error, pending, apply, refresh };
+  return { snapshot, error, pending, apply, refresh, loadedAt };
 }
 
-export function rememberCreds(clientId: string, secret: string) {
-  sessionStorage.setItem(CREDS, JSON.stringify({ clientId, secret }));
-}
-
+/** Kept for callers that clear legacy storage; secrets are never stored now. */
 export function forgetCreds() {
-  sessionStorage.removeItem(CREDS);
+  try {
+    sessionStorage.removeItem(LEGACY_CREDS);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 /**
@@ -63,8 +56,7 @@ export function forgetCreds() {
  * (sent automatically on same-origin server-function requests; the server
  * also accepts x-awning-owner-token / Bearer for curl and agents).
  * JS-set, so not httpOnly — a stopgap until Better Auth sessions land.
- * No UI calls this yet; the owner can run it from the browser console or a
- * future settings field can. Demo mode needs no token at all.
+ * Demo mode needs no token at all.
  */
 const OWNER_COOKIE = "awning_owner";
 

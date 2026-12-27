@@ -54,8 +54,12 @@ export async function askStudio(question: string, shopSlug?: string): Promise<Ac
 export async function menuForAgent(shopSlug?: string) {
   const shop = resolveShopSlug(shopSlug);
   const snapshot = await loadSnapshot(shop);
+  const { getShopPause } = await import("./pause");
+  const pause = await getShopPause(shop);
   return {
     shop: snapshot.shop.name,
+    accepting_orders: !pause.paused,
+    pause: pause.paused ? { reason: pause.reason, resumes_at: pause.resumesAt, message: pause.buyerMessage } : null,
     currency: "EUR",
     note: "Prices live in Awning. PayPal product ids do not carry a price.",
     items: snapshot.products.map((product) => ({

@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useId, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { euros } from "@/lib/money";
 
 export function Button({
@@ -17,7 +17,7 @@ export function Button({
     <button
       type={type}
       {...props}
-      className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-center text-base transition-opacity disabled:cursor-not-allowed disabled:opacity-50 ${look} ${className}`}
+      className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-center text-base transition-opacity disabled:cursor-not-allowed disabled:opacity-60 ${look} ${className}`}
     />
   );
 }
@@ -73,9 +73,17 @@ export function Skeleton({ className = "h-24" }: { className?: string }) {
   return <div className={`skeleton ${className}`} aria-hidden />;
 }
 
-export function Loading({ label = "Loading…" }: { label?: string }) {
+export function Loading({
+  label = "Loading…",
+  heading,
+}: {
+  label?: string;
+  /** Page name for the screen-reader heading while data loads. */
+  heading?: string;
+}) {
   return (
     <div className="flex flex-col gap-3" role="status" aria-live="polite">
+      {heading ? <h1 className="sr-only">{heading}</h1> : null}
       <Skeleton className="h-8 w-40" />
       <Skeleton className="h-48" />
       <Skeleton className="h-16" />
@@ -102,14 +110,28 @@ export function EmptyState({
   );
 }
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorState({
+  message,
+  onRetry,
+  title = "That didn't load",
+  retrying,
+}: {
+  message: string;
+  onRetry?: () => void;
+  title?: string;
+  retrying?: boolean;
+}) {
   return (
     <Card className="flex flex-col items-start gap-3 border-danger/60">
-      <h2 className="text-xl">That didn't load</h2>
+      <h2 className="text-xl">{title}</h2>
       <p role="alert" className="leading-relaxed">
         {message} Nothing was changed. Check your connection, then try again.
       </p>
-      {onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
+      {onRetry ? (
+        <Button onClick={onRetry} disabled={retrying} aria-busy={retrying || undefined}>
+          {retrying ? "Trying again…" : "Try again"}
+        </Button>
+      ) : null}
     </Card>
   );
 }
@@ -135,9 +157,9 @@ export function ToastBar({ toast, onDismiss }: { toast: Toast | null; onDismiss:
     <div
       role="status"
       aria-live="polite"
-      className="toast-in fixed inset-x-4 bottom-24 z-30 mx-auto flex max-w-xl items-center gap-2 rounded-xl border border-primary/60 bg-surface-2 px-4 py-2 shadow-lg sm:bottom-6"
+      className="toast-in fixed inset-x-4 bottom-24 z-30 mx-auto flex max-h-[40vh] max-w-xl items-center gap-2 overflow-y-auto rounded-xl border border-primary/60 bg-surface-2 px-4 py-2 shadow-lg"
     >
-      <p className="min-w-0 flex-1 leading-snug">{toast.message}</p>
+      <p className="min-w-0 flex-1 break-words leading-snug">{toast.message}</p>
       {toast.onUndo ? (
         <button
           type="button"
@@ -171,8 +193,11 @@ export const APPROVAL_STEPS = [
 
 /**
  * Approval card v2: café-words headline, who / amount / why / consequence,
- * amount in the approve label, a decline path, expiry only when data exists.
- * `declineNote` is shown honestly when declining is not wired to a backend.
+ * amount in the approve label, expiry only when data exists.
+ * Decline/edit: pass onDecline/onEdit only when a real backend exists.
+ * Until then pass declineUnavailable/editUnavailable — the buttons render
+ * clearly disabled with the reason up front, never as a fake success.
+ * TODO(backend): wire decline/edit server fns, then pass the handlers.
  */
 export function ApprovalCard({
   headline,
@@ -183,11 +208,14 @@ export function ApprovalCard({
   customerNote,
   expiryNote,
   busy,
+  working,
   approveLabel,
   onApprove,
   onDecline,
   onEdit,
   declineNote,
+  declineUnavailable,
+  editUnavailable,
 }: {
   headline: string;
   who: string;
@@ -197,12 +225,22 @@ export function ApprovalCard({
   customerNote?: string;
   expiryNote?: string;
   busy: boolean;
+  /** This card's approve is the one running (label), vs busy = any action. */
+  working?: boolean;
   approveLabel?: string;
   onApprove: () => void;
   onDecline?: () => void;
   onEdit?: () => void;
   declineNote?: string;
+  /** Reason shown up front; renders Decline disabled (no backend yet). */
+  declineUnavailable?: string;
+  /** Reason shown up front; renders Edit disabled (no backend yet). */
+  editUnavailable?: string;
 }) {
+  const noteId = useId();
+  const unavailableNote = [editUnavailable, declineUnavailable, declineNote]
+    .filter(Boolean)
+    .join(" ");
   return (
     <Card className="flex flex-col gap-3 border-primary/60">
       <p className="text-sm font-semibold uppercase tracking-wide text-primary">Needs your OK</p>
@@ -237,29 +275,50 @@ export function ApprovalCard({
       ) : null}
       {expiryNote ? <p className="text-sm text-muted">{expiryNote}</p> : null}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button className="flex-1" disabled={busy} onClick={onApprove}>
-          {busy
+        <Button
+          className="flex-1"
+          disabled={busy}
+          aria-busy={working || undefined}
+          onClick={onApprove}
+        >
+          {(working ?? busy)
             ? "Working…"
             : (approveLabel ?? (amountCents != null ? `Approve ${euros(amountCents)}` : "Approve"))}
         </Button>
-        {onEdit ? (
-          <Button tone="quiet" className="flex-1" disabled={busy} onClick={onEdit}>
-            Edit first
+        {onEdit || editUnavailable ? (
+          <Button
+            tone="quiet"
+            className="flex-1"
+            disabled={busy || !onEdit}
+            aria-describedby={editUnavailable ? noteId : undefined}
+            onClick={onEdit}
+          >
+            {editUnavailable ? "Edit first (not available yet)" : "Edit first"}
           </Button>
         ) : null}
-        {onDecline ? (
-          <Button tone="danger" className="flex-1" disabled={busy} onClick={onDecline}>
-            Decline
+        {onDecline || declineUnavailable ? (
+          <Button
+            tone="danger"
+            className="flex-1"
+            disabled={busy || !onDecline}
+            aria-describedby={declineUnavailable ? noteId : undefined}
+            onClick={onDecline}
+          >
+            {declineUnavailable ? "Decline (not available yet)" : "Decline"}
           </Button>
         ) : null}
       </div>
-      {declineNote ? <p className="text-sm text-muted">{declineNote}</p> : null}
+      {unavailableNote ? (
+        <p id={noteId} className="text-sm text-muted">
+          {unavailableNote}
+        </p>
+      ) : null}
       <ol aria-label="How an order is checked" className="flex flex-wrap gap-1.5">
         {APPROVAL_STEPS.map((step, index) => (
           <li
             key={step}
             aria-current={index === 2 ? "step" : undefined}
-            className={`rounded-full px-2.5 py-1 text-xs leading-tight ${
+            className={`rounded-full px-2.5 py-1 text-sm leading-tight ${
               index === 2 ? "bg-primary font-semibold text-bg" : "border border-line text-muted"
             }`}
           >

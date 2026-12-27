@@ -31,12 +31,21 @@ export function GapsTab(ctx: OwnerCtx) {
       <Note>
         Things people asked for that aren't on your board, most valuable first. The rough value is
         asks × {euros(typical)} (a typical board item) — just for ranking, never a suggested price.
+        “Later” and “Not for us” only hide an ask on this screen until you refresh; they aren't
+        saved yet.
       </Note>
       {open.length === 0 ? (
-        <EmptyState title="Nobody's asked for anything missing">
-          When a customer asks for something you don't sell, it lands here so you can decide whether
-          to add it.
-        </EmptyState>
+        Object.keys(dismissed).length > 0 ? (
+          <EmptyState title="All asks are put aside on this screen">
+            Refresh to bring them back — putting an ask aside isn't saved yet, so the count on the
+            tab still includes them.
+          </EmptyState>
+        ) : (
+          <EmptyState title="Nobody's asked for anything missing">
+            When a customer asks for something you don't sell, it lands here so you can decide
+            whether to add it.
+          </EmptyState>
+        )
       ) : (
         open.map((gap) => (
           <GapCard
@@ -93,7 +102,7 @@ function GapCard({
   const [selected, setSelected] = useState<string[]>([]);
   const [none, setNone] = useState(false);
   const [error, setError] = useState("");
-  const [ready, setReady] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   function toggle(allergen: string, checked: boolean) {
     setNone(false);
@@ -114,17 +123,24 @@ function GapCard({
     }
     setError("");
     void (async () => {
-      const result = await ctx.run(() =>
-        addGap({ data: { gapId: gap.id, priceCents, allergens: none ? [] : selected } }),
-      );
-      if (result?.ok) {
-        setReady(
-          `Added “${gap.query}” at ${euros(priceCents)} — allergens: ${
-            none ? "none of the 14" : selected.map(allergenLabel).join(", ")
-          }. People who asked can now order it.`,
+      setBusy(true);
+      try {
+        const result = await ctx.run(() =>
+          addGap({ data: { gapId: gap.id, priceCents, allergens: none ? [] : selected } }),
         );
-      } else {
-        setError("That didn't go through. Check the price and allergens, then try again.");
+        if (result?.ok) {
+          // The card leaves the open list once added, so confirm via toast
+          // (a local "ready" message would unmount before it could be read).
+          ctx.toast(
+            `Added “${gap.query}” at ${euros(priceCents)} — allergens: ${
+              none ? "none of the 14" : selected.map(allergenLabel).join(", ")
+            }. People who asked can now order it.`,
+          );
+        } else {
+          setError("That didn't go through. Check the price and allergens, then try again.");
+        }
+      } finally {
+        setBusy(false);
       }
     })();
   }
@@ -137,7 +153,7 @@ function GapCard({
           {gap.asks} {gap.asks === 1 ? "ask" : "asks"} · roughly {euros(gap.asks * typical)}
         </p>
       </div>
-      {!adding && !ready ? (
+      {!adding ? (
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => setAdding(true)}>Add it — set price &amp; allergens</Button>
           <Button tone="quiet" onClick={() => onDismiss("later")}>
@@ -148,7 +164,7 @@ function GapCard({
           </Button>
         </div>
       ) : null}
-      {adding && !ready ? (
+      {adding ? (
         <form
           className="flex flex-col gap-3 rounded-xl border border-line bg-bg p-3"
           onSubmit={(event) => {
@@ -166,6 +182,8 @@ function GapCard({
               onChange={(event) => setPrice(event.target.value)}
               inputMode="decimal"
               placeholder="4.50"
+              required
+              aria-invalid={error ? true : undefined}
               className="field max-w-40"
               aria-describedby={`gap-price-help-${gap.id}`}
             />
@@ -216,21 +234,14 @@ function GapCard({
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit">Add to board</Button>
-            <Button tone="quiet" onClick={() => setAdding(false)}>
+            <Button type="submit" disabled={busy} aria-busy={busy || undefined}>
+              {busy ? "Adding…" : "Add to board"}
+            </Button>
+            <Button tone="quiet" disabled={busy} onClick={() => setAdding(false)}>
               Cancel
             </Button>
           </div>
         </form>
-      ) : null}
-      {ready ? (
-        <p
-          role="status"
-          aria-live="polite"
-          className="rounded-xl border border-primary/60 bg-bg px-3 py-2 leading-relaxed"
-        >
-          {ready}
-        </p>
       ) : null}
     </Card>
   );

@@ -18,7 +18,11 @@ export type DiffLine =
   | { kind: "price"; name: string; fromCents: number; toCents: number }
   | { kind: "sold_out"; name: string }
   | { kind: "restocked"; name: string }
-  | { kind: "added"; name: string; priceCents: number };
+  | { kind: "added"; name: string; priceCents: number }
+  // An item erased from the board. priceCents is its last board price, so
+  // the owner diff can show what disappeared; it must never stay sellable
+  // just because the new reading no longer mentions it.
+  | { kind: "removed"; name: string; priceCents: number };
 
 export function diffBoard(
   current: { name: string; priceCents: number; available: boolean }[],
@@ -42,6 +46,12 @@ export function diffBoard(
     }
     if (prev.available && !item.available) lines.push({ kind: "sold_out", name: item.name });
     if (!prev.available && item.available) lines.push({ kind: "restocked", name: item.name });
+  }
+  const nextNames = new Set(next.map((item) => normName(item.name)));
+  for (const item of current) {
+    if (!nextNames.has(normName(item.name))) {
+      lines.push({ kind: "removed", name: item.name, priceCents: item.priceCents });
+    }
   }
   return lines;
 }

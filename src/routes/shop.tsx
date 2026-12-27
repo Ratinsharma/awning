@@ -19,7 +19,10 @@ import { Shell } from "@/components/shell";
 import { useShop } from "@/lib/use-shop";
 import type { Action } from "@/lib/shop.server";
 
-export const Route = createFileRoute("/shop")({ component: ShopPage });
+export const Route = createFileRoute("/shop")({
+  component: ShopPage,
+  head: () => ({ meta: [{ title: "Your shop — Awning" }] }),
+});
 
 type Tab = "today" | "board" | "asked" | "more";
 const TABS: { id: Tab; label: string; icon: string }[] = [
@@ -33,7 +36,6 @@ function ShopPage() {
   const { snapshot, error, pending, apply, refresh, loadedAt } = useShop();
   const [tab, setTab] = useState<Tab>("today");
   const [note, setNote] = useState("");
-  const [paused, setPaused] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -46,8 +48,33 @@ function ShopPage() {
   const showToast = useCallback((message: string, onUndo?: () => void) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast({ id: Date.now(), message, onUndo, undoLabel: "Undo" });
-    toastTimer.current = setTimeout(() => setToast(null), 10_000);
+    // 20s: undo must be reachable by screen-reader / switch users, not just a quick tap.
+    toastTimer.current = setTimeout(() => setToast(null), 20_000);
   }, []);
+
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+
+  // APG tabs pattern: arrow keys move between tabs, Home/End jump to ends.
+  const onTabKeyDown = (event: { key: string; preventDefault: () => void }) => {
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    const index = TABS.findIndex((item) => item.id === tab);
+    const next =
+      event.key === "Home"
+        ? TABS[0]
+        : event.key === "End"
+          ? TABS[TABS.length - 1]
+          : TABS[(index + (event.key === "ArrowRight" ? 1 : -1) + TABS.length) % TABS.length];
+    if (!next) return;
+    setTab(next.id);
+    document.getElementById(`tab-${next.id}`)?.focus();
+  };
 
   const run = useCallback(
     async (task: () => Promise<Action>): Promise<Action | null> => {
@@ -74,9 +101,13 @@ function ShopPage() {
     return (
       <Shell>
         {error && !pending ? (
-          <ErrorState message={plainSummary(error)} onRetry={() => void refresh()} />
+          <ErrorState
+            message={plainSummary(error)}
+            onRetry={() => void refresh()}
+            retrying={pending}
+          />
         ) : (
-          <Loading label="Opening your shop…" />
+          <Loading label="Opening your shop…" heading="Your shop" />
         )}
       </Shell>
     );
@@ -88,7 +119,7 @@ function ShopPage() {
   const openGaps = snapshot.gaps.filter((gap) => gap.status === "open").length;
   const badge = (id: Tab) => (id === "today" ? needsOk : id === "asked" ? openGaps : 0);
 
-  const ctx: OwnerCtx = { snapshot, apply, run, toast: showToast, paused, setPaused };
+  const ctx: OwnerCtx = { snapshot, apply, run, toast: showToast, refresh };
 
   return (
     <Shell wideBottomNav>
@@ -100,19 +131,28 @@ function ShopPage() {
             <button
               type="button"
               onClick={() => void refresh()}
-              className="min-h-11 font-medium text-primary underline"
+              disabled={pending}
+              aria-busy={pending || undefined}
+              className="min-h-11 rounded-lg px-1 font-medium text-primary underline disabled:opacity-60"
             >
-              Refresh
+              {pending ? "Refreshing…" : "Refresh"}
             </button>
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <OpenPill open={snapshot.shop.live} paused={paused} />
+          <OpenPill open={snapshot.shop.live} />
           <Mode mode={snapshot.mode} />
         </div>
       </div>
 
-      {error ? <ErrorState message={plainSummary(error)} onRetry={() => void refresh()} /> : null}
+      {error ? (
+        <ErrorState
+          title="Couldn't refresh — showing the last checked board"
+          message={plainSummary(error)}
+          onRetry={() => void refresh()}
+          retrying={pending}
+        />
+      ) : null}
       <Feedback message={note} />
 
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
@@ -129,6 +169,7 @@ function ShopPage() {
         <div
           role="tablist"
           aria-label="Shop sections"
+          onKeyDown={onTabKeyDown}
           className="mx-auto grid max-w-3xl grid-cols-4"
         >
           {TABS.map(({ id, label, icon }) => {
@@ -141,7 +182,8 @@ function ShopPage() {
                 role="tab"
                 id={`tab-${id}`}
                 aria-selected={selected}
-                aria-controls={`panel-${id}`}
+                aria-controls={selected ? `panel-${id}` : undefined}
+                tabIndex={selected ? 0 : -1}
                 onClick={() => setTab(id)}
                 className={`relative flex min-h-16 flex-col items-center justify-center gap-0.5 px-1 py-2 text-sm ${
                   selected ? "font-bold text-primary" : "text-muted"

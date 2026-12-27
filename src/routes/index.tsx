@@ -1,7 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Shell } from "@/components/shell";
 
-export const Route = createFileRoute("/")({ component: Home });
+export const Route = createFileRoute("/")({
+  component: Home,
+  head: () => ({ meta: [{ title: "Awning — your chalkboard is the shop" }] }),
+});
 
 function Home() {
   return (
@@ -18,7 +21,10 @@ function Home() {
       <img
         src="/boards/opening.jpg"
         alt="Sample chalkboard for Linden, a café with no website"
-        className="w-full rounded-2xl border border-line"
+        width={1200}
+        height={1600}
+        decoding="async"
+        className="mx-auto w-full max-w-md rounded-2xl border border-line"
       />
       <ol className="grid gap-2 sm:grid-cols-3">
         {[
@@ -36,7 +42,7 @@ function Home() {
       <nav aria-label="Start" className="flex flex-col gap-2 sm:flex-row">
         <Link
           to="/judge"
-          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg bg-primary px-4 font-semibold text-bg"
+          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg bg-primary px-4 font-semibold text-bg hover:opacity-90"
         >
           Run the judge tour
         </Link>

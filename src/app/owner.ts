@@ -1,15 +1,34 @@
-import { getSql } from "@/lib/db";
-import { moneyPathDecision, stockShortfalls, verifyRefundDecision } from "@/lib/money-core";
+import { getSql, type Sql } from "@/lib/db";
+import {
+  moneyPathDecision,
+  paypalRequestIdFor,
+  stockShortfalls,
+  verifyRefundDecision,
+} from "@/lib/money-core";
 import { approvalUrl, createCheckout, getSandboxCreds, refundCapture } from "@/lib/paypal.server";
 import { authorize } from "@/lib/rules";
 import { totalsMatch } from "@/lib/paypal-id";
 import { signBody } from "@/lib/sign";
 import { asLines, loadSnapshot, logEvent, recentCount } from "@/infra/db/shop-repo";
-import { parkNeedsAttention, readIntent, requestIdForOrder } from "./order-shared";
+import { orderKey, parkNeedsAttention, readIntent, requestIdForOrder } from "./order-shared";
+import { expireIfStale } from "./approvals";
+import { auditOrderEvent } from "./audit";
+import {
+  encodeRefundPending,
+  parseRefundProposal,
+  partialRefundDecision,
+  refundStatusAfter,
+  type RefundState,
+} from "./owner-core";
+import { refundStateFromRow } from "./refunds";
 import { resolveShopSlug, type Action } from "./types";
 import { log } from "./log";
 
-/** Owner approval use cases: over-limit release + refund execution. */
+/**
+ * Owner approval use cases: over-limit release + (partial) refund execution.
+ * Decline/edit/expiry live in approvals.ts, proposals in refunds.ts,
+ * needs_attention routing in attention.ts.
+ */
 
 export async function approveOwner(orderId: string, shopSlug?: string): Promise<Action> {
   const shop = resolveShopSlug(shopSlug);
@@ -23,7 +42,19 @@ export async function approveOwner(orderId: string, shopSlug?: string): Promise<
   if (order.status === "refund_proposed" || order.status === "refund_pending") {
     return executeRefund(orderId, order, shop);
   }
-  if (order.status === "owner_review") return releaseOverLimit(orderId, order, shop);
+  if (order.status === "owner_review") {
+    if (await expireIfStale(sql, shop, order)) {
+      return {
+        ok: false,
+        summary:
+          "That approval had expired, so the order was closed instead of released. PayPal was not called.",
+        code: "approval_expired",
+        snapshot: await loadSnapshot(shop),
+        orderId,
+      };
+    }
+    return releaseOverLimit(orderId, order, shop);
+  }
   if (order.status === "needs_attention") {
     // Deliberate retry exits from needs_attention, routed by the reason the
     // order parked. Capture-attention retries go through captureShop
@@ -144,11 +175,59 @@ async function releaseOverLimit(
     blocked_rule = null,
     attention_reason = null
     where id = ${orderId}`;
+  await auditOrderEvent(sql, {
+    shop,
+    orderId,
+    kind: "approval_approved",
+    fromState: String(order.status),
+    toState: "awaiting_approval",
+    reason: JSON.stringify({ totalCents, mode, paypalOrderId }),
+  });
   const summary =
     mode === "live"
       ? "Owner approved. PayPal order created. The buyer still has to approve it."
       : "Owner approved. Replay order created. PayPal was not called.";
   return { ok: true, summary, snapshot: await loadSnapshot(shop), orderId, approveUrl: approve };
+}
+
+/**
+ * The live refund proposal for an order: the amount encoded in
+ * attention_reason (refunds.ts), falling back to the latest audited
+ * proposal when parking in needs_attention overwrote attention_reason.
+ * Null = legacy status-only proposal (refundShop): refund all remaining.
+ */
+async function liveRefundProposal(
+  sql: Sql,
+  shop: string,
+  order: Record<string, unknown>,
+): Promise<{ amountCents: number; proposalId: string } | null> {
+  const encoded = parseRefundProposal(
+    order.attention_reason ? String(order.attention_reason) : null,
+  );
+  if (encoded) return encoded;
+  const rows = await sql<{ kind: string; reason: string | null }>`
+    select kind, reason from order_events
+    where shop_id = ${shop} and order_id = ${String(order.id)}
+      and kind in ('refund_proposed', 'refund_declined', 'refund_executed')
+    order by id desc limit 1`;
+  const latest = rows[0];
+  if (!latest || latest.kind !== "refund_proposed" || !latest.reason) return null;
+  try {
+    const detail = JSON.parse(latest.reason) as {
+      amountCents?: unknown;
+      proposalId?: unknown;
+    };
+    if (
+      Number.isSafeInteger(detail.amountCents) &&
+      (detail.amountCents as number) > 0 &&
+      typeof detail.proposalId === "string"
+    ) {
+      return { amountCents: detail.amountCents as number, proposalId: detail.proposalId };
+    }
+  } catch {
+    // Malformed audit detail: fall through to refund-all-remaining.
+  }
+  return null;
 }
 
 async function executeRefund(
@@ -159,6 +238,70 @@ async function executeRefund(
   const sql = await getSql();
   const creds = getSandboxCreds();
   const captureId = String(order.paypal_capture_id ?? "");
+  const capturedCents = Number(order.total_cents);
+  const refundedBefore = Number(order.refunded_cents ?? 0);
+  const proposal = await liveRefundProposal(sql, shop, order);
+  const amountDecision = partialRefundDecision({
+    capturedCents,
+    refundedCents: refundedBefore,
+    amountCents: proposal?.amountCents,
+  });
+  if (!amountDecision.ok) {
+    // Proposal no longer fits captured - refunded (e.g. already fully
+    // refunded). Refuse without touching state or calling PayPal.
+    return {
+      ok: false,
+      summary: amountDecision.summary,
+      snapshot: await loadSnapshot(shop),
+      orderId,
+      refund: refundStateFromRow(order, proposal?.amountCents ?? null),
+    };
+  }
+  const amountCents = amountDecision.amountCents;
+  const proposalId = proposal?.proposalId ?? "legacy-full";
+  const toStatus = refundStatusAfter({
+    capturedCents,
+    refundedBeforeCents: refundedBefore,
+    amountCents,
+    hasTracker: Boolean(order.tracker_id),
+  });
+  const refundAfter = (status: string): RefundState => ({
+    ...refundStateFromRow(order),
+    status,
+    refundedCents: refundedBefore + amountCents,
+    remainingCents: amountDecision.remainingAfterCents,
+    proposedAmountCents: null,
+  });
+  // Record a COMPLETED refund exactly once: CAS on refunded_cents so a
+  // concurrent approve/retry that already applied it cannot add it twice.
+  const recordCompleted = async (refundId: string | null): Promise<boolean> => {
+    const claimed = await sql<{ id: string }>`
+      update orders set status = ${toStatus},
+        refunded_cents = refunded_cents + ${amountCents},
+        paypal_refund_id = coalesce(${refundId}, paypal_refund_id),
+        attention_reason = null
+      where id = ${orderId} and shop_id = ${shop}
+        and refunded_cents = ${refundedBefore}
+        and status in ('refund_proposed', 'refund_pending', 'needs_attention')
+      returning id`;
+    if (claimed.length === 0) return false;
+    await auditOrderEvent(sql, {
+      shop,
+      orderId,
+      kind: "refund_executed",
+      fromState: String(order.status),
+      toState: toStatus,
+      reason: JSON.stringify({
+        amountCents,
+        proposalId,
+        refundId,
+        refundedCents: refundedBefore + amountCents,
+        remainingCents: amountDecision.remainingAfterCents,
+      }),
+      idempotencyKey: proposalId,
+    });
+    return true;
+  };
   const decision = moneyPathDecision({
     orderMode: order.mode === "live" ? "live" : "replay",
     hasCredentials: Boolean(creds),
@@ -167,7 +310,8 @@ async function executeRefund(
     operation: "refund",
   });
   if (decision.action === "needs_attention") {
-    // Fail closed: never mark a live order refunded via replay.
+    // Fail closed: never mark a live order refunded via replay. The
+    // proposal amount survives in order_events for the retry.
     await parkNeedsAttention(sql, shop, order, decision.reason);
     return {
       ok: false,
@@ -177,15 +321,21 @@ async function executeRefund(
           : `Refund parked in needs_attention (${decision.reason}). No refund was made.`,
       snapshot: await loadSnapshot(shop),
       orderId,
+      refund: refundStateFromRow(order, amountCents),
     };
   }
   if (decision.action === "replay") {
-    await sql`update orders set status = 'refunded', attention_reason = null where id = ${orderId}`;
+    const recorded = await recordCompleted(null);
     return {
       ok: true,
-      summary: "Owner approved. Replay refund. PayPal was not called.",
+      summary: !recorded
+        ? "That refund was already recorded. No second refund was made."
+        : amountDecision.fullyRefunded
+          ? "Owner approved. Replay refund. PayPal was not called."
+          : `Owner approved. Replay partial refund of ${amountCents} cents (${amountDecision.remainingAfterCents} cents still refundable). PayPal was not called.`,
       snapshot: await loadSnapshot(shop),
       orderId,
+      refund: refundAfter(toStatus),
     };
   }
   if (!captureId) {
@@ -195,38 +345,67 @@ async function executeRefund(
       summary: "Live order has no capture id to refund. Parked in needs_attention.",
       snapshot: await loadSnapshot(shop),
       orderId,
+      refund: refundStateFromRow(order, amountCents),
     };
   }
+  // Stable request id per proposal: retries of THIS refund dedupe at
+  // PayPal, while the next partial refund (new proposal) gets a fresh id
+  // instead of being deduped into the first one. A first, full refund
+  // keeps the legacy id so a pre-Phase-5 attempt with unknown outcome
+  // still dedupes against itself.
+  const requestId =
+    refundedBefore === 0 && amountDecision.fullyRefunded
+      ? requestIdForOrder(shop, order, "refund_capture")
+      : paypalRequestIdFor(
+          shop,
+          `${orderKey(order)}:refund:${proposalId}:${amountCents}`,
+          "refund_capture",
+        );
   const refunded = await refundCapture(
     creds!,
     captureId,
-    Number(order.total_cents),
+    amountCents,
     String(order.currency),
-    // Same request id on every retry: PayPal dedupes instead of refunding twice.
-    requestIdForOrder(shop, order, "refund_capture"),
+    requestId,
   );
   if (!refunded.ok) {
     // Unknown outcome (timeout/5xx): leave the status retryable. The stable
     // PayPal-Request-Id makes the retry safe.
-    return { ok: false, summary: refunded.summary, snapshot: await loadSnapshot(shop), orderId };
+    return {
+      ok: false,
+      summary: refunded.summary,
+      snapshot: await loadSnapshot(shop),
+      orderId,
+      refund: refundStateFromRow(order, amountCents),
+    };
   }
   const verdict = verifyRefundDecision({
     refundStatus: refunded.body.status,
     amountValue: refunded.body.amount?.value,
     amountCurrency: refunded.body.amount?.currency_code,
-    expectedTotalCents: Number(order.total_cents),
+    expectedTotalCents: amountCents,
     expectedCurrency: String(order.currency),
   });
   if (verdict.action === "pending") {
     await sql`update orders set status = 'refund_pending',
       paypal_refund_id = coalesce(${refunded.body.id ?? null}, paypal_refund_id),
-      attention_reason = ${verdict.reason} where id = ${orderId}`;
+      attention_reason = ${encodeRefundPending(amountCents, proposalId)} where id = ${orderId}`;
+    await auditOrderEvent(sql, {
+      shop,
+      orderId,
+      kind: "refund_pending",
+      fromState: String(order.status),
+      toState: "refund_pending",
+      reason: JSON.stringify({ amountCents, proposalId, refundId: refunded.body.id ?? null }),
+      idempotencyKey: proposalId,
+    });
     return {
       ok: true,
       summary:
         `PayPal refund ${refunded.body.id ?? ""} is PENDING, not yet refunded. Re-check from the owner card.`.trim(),
       snapshot: await loadSnapshot(shop),
       orderId,
+      refund: { ...refundStateFromRow(order, amountCents), status: "refund_pending" },
     };
   }
   if (verdict.action === "needs_attention") {
@@ -237,17 +416,22 @@ async function executeRefund(
         `Refund ${refunded.body.id ?? ""} did not verify (${verdict.reason}). Parked in needs_attention; the order is not marked refunded.`.trim(),
       snapshot: await loadSnapshot(shop),
       orderId,
+      refund: refundStateFromRow(order, amountCents),
     };
   }
-  await sql`update orders set status = 'refunded',
-    paypal_refund_id = coalesce(${refunded.body.id ?? null}, paypal_refund_id),
-    attention_reason = null where id = ${orderId}`;
-  await logEvent(sql, shop, String(order.agent_name), "refunded", refunded.body.id ?? captureId);
+  const recorded = await recordCompleted(refunded.body.id ?? null);
+  if (recorded) {
+    await logEvent(sql, shop, String(order.agent_name), "refunded", refunded.body.id ?? captureId);
+  }
   return {
     ok: true,
-    summary:
-      `PayPal confirmed refund ${refunded.body.id ?? ""} COMPLETED for the full order total.`.trim(),
+    summary: !recorded
+      ? "That refund was already recorded. No second refund was made."
+      : amountDecision.fullyRefunded
+        ? `PayPal confirmed refund ${refunded.body.id ?? ""} COMPLETED for the full remaining amount.`.trim()
+        : `PayPal confirmed partial refund ${refunded.body.id ?? ""} COMPLETED for ${amountCents} cents (${amountDecision.remainingAfterCents} cents still refundable).`.trim(),
     snapshot: await loadSnapshot(shop),
     orderId,
+    refund: refundAfter(toStatus),
   };
 }

@@ -49,6 +49,12 @@ export function plainStatus(status: string): string {
       return "Stopped by your rules";
     case "needs_attention":
       return "Needs a look";
+    case "declined":
+    case "cancelled":
+    case "canceled":
+      return "Declined";
+    case "paused":
+      return "Paused";
     default:
       return "In progress";
   }

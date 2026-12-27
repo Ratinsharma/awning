@@ -1,5 +1,5 @@
 import { getSql } from "@/lib/db";
-import { clauses, matchClause, pickupFrom, qtyIn, spendCapCents, wantsNutFree } from "@/lib/match";
+import { clauses, effectiveSpendCapCents, matchClause, pickupFrom, qtyIn, wantsNutFree } from "@/lib/match";
 import { authorize, type CartLine, type Decision } from "@/lib/rules";
 import { signBody } from "@/lib/sign";
 import { buyerFields } from "@/lib/untrusted";
@@ -42,9 +42,12 @@ function issueFor(clause: string, alt: ProductRow | null): ValidationIssue {
 }
 
 function buildIntent(query: string): QuoteBody["intent"] {
+  // Server-verified mandate cap (operator-configured today; per-buyer
+  // mandate tokens are the Phase 4 adapter). Buyer text can only lower it.
+  const mandate = Number(process.env.AWNING_MANDATE_CAP_CENTS);
   const intent = {
     text: query,
-    maxCents: spendCapCents(query) ?? null,
+    maxCents: effectiveSpendCapCents(query, Number.isFinite(mandate) && mandate > 0 ? mandate : null) ?? null,
     nutFree: wantsNutFree(query),
     signedAt: new Date().toISOString(),
   };
@@ -176,6 +179,9 @@ export async function quoteShop(
   shopSlug?: string,
 ): Promise<Action> {
   const shop = resolveShopSlug(shopSlug);
+  const { assertAcceptingOrders } = await import("./pause");
+  const accepting = await assertAcceptingOrders(shop);
+  if (!accepting.ok) return { ok: false, summary: accepting.summary, snapshot: await loadSnapshot(shop), pause: accepting.pause };
   const buyer = buyerFields({ query, agentName });
   if (!buyer.ok) return { ok: false, summary: buyer.summary, snapshot: await loadSnapshot(shop) };
   const resolved = await resolve(buyer.query, useAlternatives, true, shop);

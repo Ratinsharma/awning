@@ -6,7 +6,7 @@
   --color-surface-2: #28301f;
   --color-fg: #f7f2e7;
   --color-muted: #cdc3ae;
-  --color-line: #4a5340;
+  --color-line: #6f7d5e; /* >=3:1 on bg/surface/surface-2 for UI boundaries */
   --color-primary: #eebd6b;
   --color-danger: #eda08a;
   --color-ok: #a8d08d;
@@ -48,6 +48,14 @@
   select {
     font-family: inherit;
     font-size: 1rem;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--color-primary);
+  }
+  /* Anchored sections (e.g. judge approval cards) clear the sticky header. */
+  [id] {
+    scroll-margin-top: 5rem;
   }
   :focus-visible {
     outline: 3px solid var(--color-primary);

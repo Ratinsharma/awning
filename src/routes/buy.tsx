@@ -26,7 +26,10 @@ import { euros } from "@/lib/money";
 import { useShop } from "@/lib/use-shop";
 import type { QuoteBody } from "@/lib/shop.server";
 
-export const Route = createFileRoute("/buy")({ component: BuyerPage });
+export const Route = createFileRoute("/buy")({
+  component: BuyerPage,
+  head: () => ({ meta: [{ title: "See the board — Awning" }] }),
+});
 
 type Placed = { orderId: string; totalCents: number; lines: string; status: string };
 
@@ -37,7 +40,8 @@ function BuyerPage() {
   const [note, setNote] = useState("");
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [approveUrl, setApproveUrl] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyKind, setBusyKind] = useState<"" | "ask" | "place" | "capture">("");
+  const busy = busyKind !== "";
   const [useAlt, setUseAlt] = useState(false);
   const [avoid, setAvoid] = useState<string[]>([]);
   const [notifyConsent, setNotifyConsent] = useState(false);
@@ -50,7 +54,7 @@ function BuyerPage() {
   }, [snapshot]);
 
   async function ask(alternatives: boolean) {
-    setBusy(true);
+    setBusyKind("ask");
     setUseAlt(alternatives);
     try {
       const result = await askShop({
@@ -66,7 +70,7 @@ function BuyerPage() {
           : "The shop didn't answer. Try again in a moment.",
       );
     } finally {
-      setBusy(false);
+      setBusyKind("");
     }
   }
 
@@ -74,9 +78,13 @@ function BuyerPage() {
     return (
       <Shell>
         {error && !pending ? (
-          <ErrorState message={plainSummary(error)} onRetry={() => void refresh()} />
+          <ErrorState
+            message={plainSummary(error)}
+            onRetry={() => void refresh()}
+            retrying={pending}
+          />
         ) : (
-          <Loading label="Opening the board…" />
+          <Loading label="Opening the board…" heading="See the board" />
         )}
       </Shell>
     );
@@ -91,13 +99,25 @@ function BuyerPage() {
   );
   const order = placed ? snapshot.orders.find((row) => row.id === placed.orderId) : undefined;
   const passStatus = order ? plainStatus(order.status) : placed?.status;
+  const paymentDone = order ? ["captured", "tracked", "refunded"].includes(order.status) : false;
 
   return (
     <Shell>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl">{snapshot.shop.name}</h1>
-          <p className="text-muted">{freshnessText(loadedAt, Date.now())}</p>
+          <p className="text-muted">
+            {freshnessText(loadedAt, Date.now())} ·{" "}
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={pending}
+              aria-busy={pending || undefined}
+              className="min-h-11 rounded-lg px-1 font-medium text-primary underline disabled:opacity-60"
+            >
+              {pending ? "Refreshing…" : "Refresh"}
+            </button>
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <OpenPill open={snapshot.shop.live} />
@@ -108,6 +128,14 @@ function BuyerPage() {
         This is the board a person sees. An assistant asking for you gets the same items, prices and
         allergens — no separate menu.
       </Note>
+      {error ? (
+        <ErrorState
+          title="Couldn't refresh — showing the last checked board"
+          message={plainSummary(error)}
+          onRetry={() => void refresh()}
+          retrying={pending}
+        />
+      ) : null}
       <Feedback message={note} />
 
       <Card className="flex flex-col gap-3">
@@ -119,7 +147,7 @@ function BuyerPage() {
               {boardAllergens.map((allergen) => (
                 <label
                   key={allergen}
-                  className="flex min-h-11 items-center gap-2 rounded-lg border border-line px-3"
+                  className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-line px-3 hover:bg-surface-2"
                 >
                   <input
                     type="checkbox"
@@ -146,9 +174,15 @@ function BuyerPage() {
           </fieldset>
         ) : null}
         {visible.length === 0 ? (
-          <EmptyState title="Nothing matches that filter">
-            Try unticking an allergen, or ask below — the shop may be able to help another way.
-          </EmptyState>
+          snapshot.products.length === 0 ? (
+            <EmptyState title="The board is empty right now">
+              Nothing is on sale yet. Ask below and the shop will see what you wanted.
+            </EmptyState>
+          ) : (
+            <EmptyState title="Nothing matches that filter">
+              Try unticking an allergen, or ask below — the shop may be able to help another way.
+            </EmptyState>
+          )
         ) : (
           <ul className="flex flex-col divide-y divide-line">
             {visible.map((product) => (
@@ -185,7 +219,13 @@ function BuyerPage() {
           <textarea
             id="buyer-ask"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              // The quote/total below belong to the previous wording; clear
+              // them so an order can never be placed at a stale total.
+              setQuote(null);
+              setUseAlt(false);
+            }}
             rows={3}
             className="field"
             aria-describedby="buyer-ask-help"
@@ -195,8 +235,12 @@ function BuyerPage() {
             €20”.
           </p>
         </div>
-        <Button disabled={busy || !query.trim()} onClick={() => void ask(false)}>
-          {busy ? "Asking…" : `Ask ${snapshot.shop.name}`}
+        <Button
+          disabled={busy || !query.trim()}
+          aria-busy={busyKind === "ask" || undefined}
+          onClick={() => void ask(false)}
+        >
+          {busyKind === "ask" ? "Asking…" : `Ask ${snapshot.shop.name}`}
         </Button>
 
         {quote?.intent ? (
@@ -209,9 +253,9 @@ function BuyerPage() {
           </p>
         ) : null}
 
-        {quote?.issues.map((issue) => (
+        {quote?.issues.map((issue, issueIndex) => (
           <div
-            key={`${issue.code}-${issue.message}`}
+            key={`${issue.code}-${issueIndex}`}
             className="flex flex-col gap-2 rounded-xl border border-line bg-bg p-3"
           >
             <p className="font-medium">{plainSummary(issue.userMessage)}</p>
@@ -238,6 +282,11 @@ function BuyerPage() {
         {quote && quote.status === "INCOMPLETE" ? (
           <div className="flex flex-col gap-2 rounded-xl border border-line bg-bg p-3">
             <h3 className="text-lg">Tell you if they add it?</h3>
+            <p className="text-sm text-muted">
+              Your ask is counted for the owner. With consent we store a hashed
+              contact for one message if this appears; sending needs the shop's
+              messaging credentials, so no message is promised yet.
+            </p>
             <label className="flex min-h-11 items-start gap-2">
               <input
                 type="checkbox"
@@ -269,15 +318,27 @@ function BuyerPage() {
                 </div>
                 <Button
                   tone="quiet"
-                  disabled={!notifyContact.trim()}
-                  onClick={() => setNotifySaved(true)}
+                  disabled={!notifyContact.trim() || busy}
+                  onClick={() =>
+                    void (async () => {
+                      const result = await askShop({
+                        data: {
+                          query,
+                          agentName: "buyer-web",
+                          notifyContact: notifyContact.trim(),
+                          notifyConsent: true,
+                        },
+                      });
+                      if (result.waitlist?.waitlisted) setNotifySaved(true);
+                    })()
+                  }
                 >
-                  Save my details
+                  Save my one-message consent
                 </Button>
                 {notifySaved ? (
                   <p role="status" aria-live="polite" className="text-muted">
-                    Noted on this screen only — telling you for real isn't wired up yet, so nothing
-                    was sent or stored by the shop. Your ask itself has been counted for the owner.
+                    Saved. One message if this appears on the board, once the shop's
+                    messaging is connected. You can stop it any time.
                   </p>
                 ) : null}
               </>
@@ -304,9 +365,10 @@ function BuyerPage() {
             </p>
             <Button
               disabled={busy}
+              aria-busy={busyKind === "place" || undefined}
               onClick={() =>
                 void (async () => {
-                  setBusy(true);
+                  setBusyKind("place");
                   try {
                     const result = await placeOrder({
                       data: { query, agentName: "buyer", useAlternatives: useAlt },
@@ -333,12 +395,14 @@ function BuyerPage() {
                         : "The order didn't go through.",
                     );
                   } finally {
-                    setBusy(false);
+                    setBusyKind("");
                   }
                 })()
               }
             >
-              Place order — {euros(quote.cart.totalCents)}
+              {busyKind === "place"
+                ? "Placing order…"
+                : `Place order — ${euros(quote.cart.totalCents)}`}
             </Button>
             {hasAlternative ? (
               <Note>The swap you accepted is included above. Check it before ordering.</Note>
@@ -346,7 +410,7 @@ function BuyerPage() {
           </div>
         ) : null}
 
-        {approveUrl ? (
+        {approveUrl && !paymentDone ? (
           <a
             href={approveUrl}
             target="_blank"
@@ -361,7 +425,10 @@ function BuyerPage() {
       {placed ? (
         <Card className="flex flex-col items-center gap-2 border-primary/60 text-center">
           <p className="text-sm font-semibold uppercase tracking-wide text-primary">Pickup pass</p>
-          <p className="font-mono text-3xl font-bold tracking-widest">
+          <p
+            className="font-mono text-3xl font-bold tracking-widest"
+            aria-label={`Pickup code ${placed.orderId.slice(-6).toUpperCase().split("").join(" ")}`}
+          >
             {placed.orderId.slice(-6).toUpperCase()}
           </p>
           <p className="font-semibold">{placed.lines}</p>
@@ -373,10 +440,11 @@ function BuyerPage() {
           </Note>
           <Button
             tone="quiet"
-            disabled={busy}
+            disabled={busy || paymentDone}
+            aria-busy={busyKind === "capture" || undefined}
             onClick={() =>
               void (async () => {
-                setBusy(true);
+                setBusyKind("capture");
                 try {
                   const result = await capturePayment({ data: { orderId: placed.orderId } });
                   apply(result.snapshot);
@@ -387,12 +455,16 @@ function BuyerPage() {
                     err instanceof Error ? plainSummary(err.message) : "Payment didn't confirm.",
                   );
                 } finally {
-                  setBusy(false);
+                  setBusyKind("");
                 }
               })()
             }
           >
-            Confirm payment
+            {paymentDone
+              ? "Payment confirmed ✓"
+              : busyKind === "capture"
+                ? "Confirming payment…"
+                : "Confirm payment"}
           </Button>
         </Card>
       ) : null}
@@ -441,7 +513,20 @@ function ResolutionCard({
         <Button tone="quiet" className="mt-2" disabled={busy} onClick={onAlternative}>
           Yes, ask with the swap
         </Button>
-      ) : null}
+      ) : (
+        <Button
+          tone="quiet"
+          className="mt-2"
+          disabled={busy}
+          onClick={() => {
+            const field = document.getElementById("buyer-ask");
+            field?.scrollIntoView({ block: "center" });
+            field?.focus();
+          }}
+        >
+          Edit my ask
+        </Button>
+      )}
     </div>
   );
 }

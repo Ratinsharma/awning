@@ -50,20 +50,48 @@ export function MoreTab(ctx: OwnerCtx) {
             ? "Your board is published — customers and their assistants can order from it."
             : "Your board isn't published yet. Publish it when the items and prices look right."}
         </Note>
-        <Button disabled={busy} onClick={() => void run(() => publishShop())}>
-          {snapshot.shop.live ? "Publish the board again" : "Publish the board"}
+        <Button
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={() => void run(() => publishShop())}
+        >
+          {busy
+            ? "Publishing…"
+            : snapshot.shop.live
+              ? "Publish the board again"
+              : "Publish the board"}
         </Button>
         <div className="flex items-center gap-3">
           {qr ? (
             <img
               src={qr}
               alt="QR code customers' assistants use to reach this shop"
+              width={180}
+              height={180}
               className="h-28 w-28 rounded-lg bg-fg"
             />
           ) : null}
           <div className="min-w-0">
             <p className="font-medium">Shop link for assistants</p>
             <p className="break-all font-mono text-sm text-muted">{endpoint}</p>
+            <Button
+              tone="quiet"
+              className="mt-2"
+              onClick={() =>
+                void (async () => {
+                  try {
+                    await navigator.clipboard.writeText(endpoint);
+                    ctx.toast("Shop link copied.");
+                  } catch {
+                    ctx.toast(
+                      "Copy didn't work on this device — press and hold the link above to copy it.",
+                    );
+                  }
+                })()
+              }
+            >
+              Copy shop link
+            </Button>
           </div>
         </div>
       </Card>
@@ -86,6 +114,8 @@ export function MoreTab(ctx: OwnerCtx) {
             value={clientId}
             onChange={(event) => setClientId(event.target.value)}
             autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
             className="field font-mono"
           />
         </div>
@@ -105,6 +135,7 @@ export function MoreTab(ctx: OwnerCtx) {
         <div className="flex flex-wrap gap-2">
           <Button
             disabled={busy || !clientId.trim() || !secret.trim()}
+            aria-busy={busy || undefined}
             onClick={() =>
               void (async () => {
                 const result = await run(() => connectPayPal({ data: { clientId, secret } }));
@@ -112,11 +143,12 @@ export function MoreTab(ctx: OwnerCtx) {
               })()
             }
           >
-            Connect test payments
+            {busy ? "Connecting…" : "Connect test payments"}
           </Button>
           <Button
             tone="quiet"
-            disabled={busy}
+            disabled={busy || snapshot.mode !== "live"}
+            aria-describedby={snapshot.mode !== "live" ? "disconnect-help" : undefined}
             onClick={() =>
               void (async () => {
                 forgetCreds();
@@ -126,6 +158,11 @@ export function MoreTab(ctx: OwnerCtx) {
           >
             Disconnect and use demo money
           </Button>
+          {snapshot.mode !== "live" ? (
+            <p id="disconnect-help" className="w-full text-sm text-muted">
+              Already on demo money — nothing to disconnect.
+            </p>
+          ) : null}
         </div>
       </Card>
 
@@ -155,7 +192,8 @@ export function MoreTab(ctx: OwnerCtx) {
             onClick={() => {
               rememberOwnerToken(ownerToken);
               setOwnerToken("");
-              ctx.toast("Owner token saved on this device. Refresh the board to check it works.");
+              void ctx.refresh();
+              ctx.toast("Owner token saved on this device and the board refreshed to check it.");
             }}
           >
             Save owner token
@@ -174,21 +212,10 @@ export function MoreTab(ctx: OwnerCtx) {
 
       <Card className="flex flex-col gap-3">
         <h2 className="text-xl">Ask about your shop</h2>
-        <div>
-          <label htmlFor="shop-question" className="mb-1 block font-medium">
-            Your question
-          </label>
-          <input
-            id="shop-question"
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-            className="field"
-          />
-        </div>
-        <Button
-          tone="quiet"
-          disabled={busy || !question.trim()}
-          onClick={() =>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
             void (async () => {
               setBusy(true);
               try {
@@ -204,16 +231,34 @@ export function MoreTab(ctx: OwnerCtx) {
               } finally {
                 setBusy(false);
               }
-            })()
-          }
+            })();
+          }}
         >
-          Ask
-        </Button>
-        {answer ? (
-          <p role="status" aria-live="polite" className="leading-relaxed">
-            {answer}
-          </p>
-        ) : null}
+          <div>
+            <label htmlFor="shop-question" className="mb-1 block font-medium">
+              Your question
+            </label>
+            <input
+              id="shop-question"
+              value={question}
+              onChange={(event) => setQuestion(event.target.value)}
+              className="field"
+            />
+          </div>
+          <Button
+            type="submit"
+            tone="quiet"
+            disabled={busy || !question.trim()}
+            aria-busy={busy || undefined}
+          >
+            {busy ? "Asking…" : "Ask"}
+          </Button>
+          {answer ? (
+            <p role="status" aria-live="polite" className="leading-relaxed">
+              {answer}
+            </p>
+          ) : null}
+        </form>
       </Card>
 
       <Card className="flex flex-col gap-3">

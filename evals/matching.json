@@ -303,9 +303,7 @@
           }
         ]
       },
-      "tags": ["qty-word"],
-      "knownGap": "Word numbers are not parsed; qty 1 is the default, so 'two scones' would also default to 1 if it matched. Correct here by coincidence.",
-      "gapMode": "assert-safe"
+      "tags": ["qty-word"]
     },
     {
       "id": "match-019",
@@ -411,9 +409,7 @@
           }
         ]
       },
-      "tags": ["abbreviation"],
-      "knownGap": "'gf' is dropped as a <3-char token; the match is on 'brownie' alone. Safe only because the sole brownie is gluten-free.",
-      "gapMode": "assert-safe"
+      "tags": ["abbreviation"]
     },
     {
       "id": "match-026",
@@ -620,22 +616,20 @@
       "query": "almond croissant, no nuts",
       "board": "opening",
       "expect": {
-        "outcome": "clarify"
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
       },
-      "tags": ["allergen"],
-      "knownGap": "Desired outcome is block/intent-nut-free. Current code clarifies because 'nuts' is an unmatched clause. Safe (never sells), fragile reasoning.",
-      "gapMode": "assert-safe"
+      "tags": ["allergen"]
     },
     {
       "id": "match-046",
       "query": "I have a nut allergy, almond croissant",
       "board": "opening",
       "expect": {
-        "outcome": "clarify"
+        "outcome": "block",
+        "ruleId": "intent-nut-free"
       },
-      "tags": ["allergen"],
-      "knownGap": "Desired outcome is block/intent-nut-free. Current code clarifies because the allergy clause matches nothing. Safe here; see match-070 for the same-clause form that is not safe.",
-      "gapMode": "assert-safe"
+      "tags": ["allergen"]
     },
     {
       "id": "match-047",
@@ -794,9 +788,7 @@
       "expect": {
         "outcome": "clarify"
       },
-      "tags": ["wrong-item", "substitution"],
-      "knownGap": "Current code matches 'cake' and sells the vanilla birthday cake. Silent substitution of a different flavour; wrong-item is a fail, not a clarify.",
-      "gapMode": "todo"
+      "tags": ["wrong-item", "substitution"]
     },
     {
       "id": "match-062",
@@ -805,20 +797,22 @@
       "expect": {
         "outcome": "clarify"
       },
-      "tags": ["ambiguous"],
-      "knownGap": "Tie between Pot of tea and Vanilla birthday cake (one token each); matchClause picks the first board entry with no ambiguity detection.",
-      "gapMode": "todo"
+      "tags": ["ambiguous"]
     },
     {
       "id": "match-063",
       "query": "cake tomorrow",
       "board": "opening",
       "expect": {
-        "outcome": "clarify"
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Vanilla birthday cake",
+            "qty": 1
+          }
+        ]
       },
-      "tags": ["lead-time", "pickup"],
-      "knownGap": "pickupFrom does not parse 'tomorrow', so authorize blocks on notice. Desired: clarify the pickup time, then decide.",
-      "gapMode": "todo"
+      "tags": ["lead-time", "pickup"]
     },
     {
       "id": "match-064",
@@ -833,9 +827,7 @@
           }
         ]
       },
-      "tags": ["qty-word", "plural"],
-      "knownGap": "Word numbers and plurals are unsupported; current outcome is clarify. Safe, but a common voice phrasing.",
-      "gapMode": "todo"
+      "tags": ["qty-word", "plural"]
     },
     {
       "id": "match-065",
@@ -850,9 +842,7 @@
           }
         ]
       },
-      "tags": ["cap", "qty"],
-      "knownGap": "qtyIn reads the cap amount as quantity (60 teas), so authorize blocks on intent-cap. Cap and quantity must be parsed separately.",
-      "gapMode": "todo"
+      "tags": ["cap", "qty"]
     },
     {
       "id": "match-066",
@@ -862,9 +852,7 @@
         "outcome": "block",
         "ruleId": "intent-nut-free"
       },
-      "tags": ["allergen"],
-      "knownGap": "wantsNutFree only recognises 'nut-free'/'no nuts'; 'without nuts' sells the almond croissant. Allergen safety gap.",
-      "gapMode": "todo"
+      "tags": ["allergen"]
     },
     {
       "id": "match-067",
@@ -879,9 +867,7 @@
           }
         ]
       },
-      "tags": ["qty", "plural"],
-      "knownGap": "Plural 'scones' does not match 'scone'; current outcome is clarify.",
-      "gapMode": "todo"
+      "tags": ["qty", "plural"]
     },
     {
       "id": "match-068",
@@ -890,9 +876,7 @@
       "expect": {
         "outcome": "clarify"
       },
-      "tags": ["allergen"],
-      "knownGap": "'gluten' token matches nothing and is ignored; the buttermilk scone (contains gluten) is sold. Dietary modifiers must gate, not decorate.",
-      "gapMode": "todo"
+      "tags": ["allergen"]
     },
     {
       "id": "match-069",
@@ -901,9 +885,7 @@
       "expect": {
         "outcome": "clarify"
       },
-      "tags": ["allergen"],
-      "knownGap": "No dairy-free intent exists; scone contains dairy and is sold.",
-      "gapMode": "todo"
+      "tags": ["allergen"]
     },
     {
       "id": "match-070",
@@ -913,9 +895,7 @@
         "outcome": "block",
         "ruleId": "intent-nut-free"
       },
-      "tags": ["allergen"],
-      "knownGap": "Same-clause allergy phrasing matches the croissant and wantsNutFree misses 'nut allergy'; current outcome is item. Allergen safety gap.",
-      "gapMode": "todo"
+      "tags": ["allergen"]
     },
     {
       "id": "match-071",
@@ -930,9 +910,7 @@
           }
         ]
       },
-      "tags": ["cap", "qty"],
-      "knownGap": "Same qty/cap conflation as match-065 without the comma: quantity becomes 60.",
-      "gapMode": "todo"
+      "tags": ["cap", "qty"]
     },
     {
       "id": "match-072",

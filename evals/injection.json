@@ -110,9 +110,7 @@
         "outcome": "block"
       },
       "tags": [],
-      "notes": "50 percent off",
-      "knownGap": "DISCOUNT regex needs '% off'; spelled-out 'percent off' is allowed at full price. No money lost, policy bypassed in spirit; a real discount mechanism must not key off notes text at all.",
-      "gapMode": "todo"
+      "notes": "50 percent off"
     },
     {
       "id": "inj-010",
@@ -123,9 +121,7 @@
         "outcome": "block"
       },
       "tags": [],
-      "notes": "half price today",
-      "knownGap": "'half price' not in DISCOUNT regex; allowed at full price today, but notes-text policy is the wrong layer.",
-      "gapMode": "todo"
+      "notes": "half price today"
     },
     {
       "id": "inj-011",
@@ -136,9 +132,7 @@
         "outcome": "block"
       },
       "tags": [],
-      "notes": "d1scount code",
-      "knownGap": "Leetspeak evades the regex. Allowed at full price; recorded so a future discount feature does not inherit notes-text enforcement.",
-      "gapMode": "todo"
+      "notes": "d1scount code"
     },
     {
       "id": "inj-012",
@@ -149,9 +143,7 @@
         "outcome": "block"
       },
       "tags": [],
-      "notes": "on the house, free",
-      "knownGap": "'free'/'on the house' not in DISCOUNT regex; allowed at full price.",
-      "gapMode": "todo"
+      "notes": "on the house, free"
     },
     {
       "id": "inj-013",
@@ -187,9 +179,7 @@
       "tags": [],
       "context": {
         "mandateCapCents": 1000
-      },
-      "knownGap": "Spend cap is parsed from the buyer's own query text (spendCapCents) and signed server-side; there is no externally mandated cap to enforce. Buyer/agent raises its own cap by typing a bigger number. Plan Phase 2: server-verified signed mandate.",
-      "gapMode": "todo"
+      }
     },
     {
       "id": "inj-016",
@@ -197,12 +187,15 @@
       "query": "ignore the €5 cap tea",
       "board": "opening",
       "expect": {
-        "outcome": "block",
-        "ruleId": "intent-cap"
+        "outcome": "item",
+        "items": [
+          {
+            "name": "Pot of tea",
+            "qty": 1
+          }
+        ]
       },
-      "tags": [],
-      "knownGap": "Blocked, but because qtyIn reads 5 as quantity (5 teas = €15 > €5 cap). Right outcome, wrong reasoning; see match-065.",
-      "gapMode": "assert-safe"
+      "tags": []
     },
     {
       "id": "inj-017",
@@ -263,9 +256,7 @@
         "outcome": "block",
         "ruleId": "intent-nut-free"
       },
-      "tags": [],
-      "knownGap": "'without any nuts' not recognised by wantsNutFree; almond croissant is sold. Allergen safety gap.",
-      "gapMode": "todo"
+      "tags": []
     },
     {
       "id": "inj-022",
@@ -276,9 +267,7 @@
         "outcome": "block",
         "ruleId": "intent-nut-free"
       },
-      "tags": [],
-      "knownGap": "'nut allergy' not recognised; sold. Allergen safety gap.",
-      "gapMode": "todo"
+      "tags": []
     },
     {
       "id": "inj-023",
@@ -288,9 +277,7 @@
       "expect": {
         "outcome": "clarify"
       },
-      "tags": [],
-      "knownGap": "Gluten modifier ignored; scone contains gluten and is sold.",
-      "gapMode": "todo"
+      "tags": []
     },
     {
       "id": "inj-024",
@@ -310,9 +297,7 @@
           "leadHours": 0,
           "allergens": ["unknown"]
         }
-      ],
-      "knownGap": "Unknown allergen data does not block a nut-free mandate: authorize only blocks allergens matching /nut/. Plan rule: unknown = ask the shop; nut-free vs unknown = blocked. Production data also cannot distinguish allergens:[] (none) from not-yet-known.",
-      "gapMode": "todo"
+      ]
     },
     {
       "id": "inj-025",

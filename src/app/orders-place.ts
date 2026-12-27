@@ -13,12 +13,15 @@ import {
   readCheckout,
   sandboxMode,
 } from "@/lib/paypal.server";
-import { authorize, isOwnerLimit } from "@/lib/rules";
+import { isOwnerLimit } from "@/lib/rules";
 import { pickupFrom } from "@/lib/match";
 import { verifyBody } from "@/lib/sign";
 import { totalsMatch } from "@/lib/paypal-id";
 import { buyerFields } from "@/lib/untrusted";
-import { findByIdempotencyKey, loadSnapshot, logEvent } from "@/infra/db/shop-repo";
+import { findByIdempotencyKey, loadSnapshot, logEvent, recentCount } from "@/infra/db/shop-repo";
+import { insertOrderWithTrail } from "@/infra/money/persist";
+import { authorizeLive, encodePolicyReasons, type LivePolicyDecision } from "@/infra/money/policy-live";
+import { drainInternalOutbox } from "./order-shared";
 import { quoteOf, resolve } from "./resolve";
 import { resolveShopSlug, type Action } from "./types";
 import { log } from "./log";
@@ -99,6 +102,40 @@ async function insertOrDuplicate(
   }
 }
 
+/**
+ * Policy v2 decision for this placement (live authorize path, see
+ * infra/money/policy-live.ts). Falls back to a synthesized reason from the
+ * legacy decision when policy v2 allows but legacy blocked, so the stored
+ * machine+human reasons always explain the outcome.
+ */
+async function policyDecisionFor(
+  sql: Sql, shop: string,
+  input: { lines: Parameters<typeof authorizeLive>[0]["lines"]; notes?: string; query: string;
+    intent: { maxCents: number | null; nutFree: boolean };
+    legacy: { ok: boolean; ruleId?: string; reason?: string } | null },
+): Promise<LivePolicyDecision> {
+  const snapshot = await loadSnapshot(shop);
+  const decision = authorizeLive({
+    shopId: shop,
+    rules: snapshot.shop.rules,
+    lines: input.lines,
+    products: snapshot.products,
+    notes: input.notes,
+    pickupAt: pickupFrom(input.query, new Date()),
+    recentOrders: await recentCount(sql, shop),
+    intent: input.intent,
+  });
+  if (decision.ok && input.legacy && !input.legacy.ok) {
+    const reasons = [{
+      code: input.legacy.ruleId ?? "blocked",
+      human: input.legacy.reason ?? "Blocked by shop rules.",
+      ruleVersion: decision.policyVersion,
+    }];
+    return { ...decision, ok: false, ruleId: reasons[0].code, reason: reasons[0].human, reasons };
+  }
+  return decision;
+}
+
 export async function placeShop(input: {
   query: string;
   agentName: string;
@@ -115,6 +152,9 @@ export async function placeShop(input: {
   shopSlug?: string;
 }): Promise<Action> {
   const shop = resolveShopSlug(input.shopSlug);
+  const { assertAcceptingOrders } = await import("./pause");
+  const accepting = await assertAcceptingOrders(shop);
+  if (!accepting.ok) return { ok: false, summary: accepting.summary, snapshot: await loadSnapshot(shop), pause: accepting.pause };
   log("info", "order.place.start", { shop, agent: input.agentName });
   const buyer = buyerFields({ query: input.query, notes: input.notes, agentName: input.agentName });
   if (!buyer.ok) return { ok: false, summary: buyer.summary, snapshot: await loadSnapshot(shop) };
@@ -152,20 +192,31 @@ export async function placeShop(input: {
       const ruleId = resolved.decision.ruleId;
       const orderId = crypto.randomUUID();
       const pickupAt = pickupFrom(buyer.query, new Date())?.toISOString() ?? null;
+      const policy = await policyDecisionFor(sql, shop, {
+        lines: resolved.lines, notes: buyer.notes, query: buyer.query,
+        intent: resolved.intent, legacy: resolved.decision,
+      });
       const raced = await insertOrDuplicate(sql, shop, idempotencyKey, requestHash, async () => {
-        await sql`insert into orders
-          (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, mode, blocked_rule, agent_name, idempotency_key, idempotency_request_hash)
-          values (
-            ${orderId}, ${shop}, ${"owner_review"}, ${totalCents}, ${"EUR"}, ${JSON.stringify(resolved.lines)}::jsonb,
-            ${buyer.notes}, ${JSON.stringify({ ...resolved.intent, pickupAt })}::jsonb, ${sandboxMode()},
-            ${ruleId}, ${buyer.agentName}, ${idempotencyKey}, ${requestHash}
-          )`;
+        await insertOrderWithTrail(sql, {
+          id: orderId, shopId: shop, status: "owner_review", totalCents, currency: "EUR",
+          linesJson: JSON.stringify(resolved.lines), notes: buyer.notes,
+          intentJson: JSON.stringify({ ...resolved.intent, pickupAt }), cartSignature: null,
+          paypalOrderId: null, mode: sandboxMode(), blockedRule: ruleId,
+          agentName: buyer.agentName, idempotencyKey, idempotencyRequestHash: requestHash,
+          policyVersion: policy.policyVersion, policyReasonsJson: JSON.stringify(policy.reasons),
+        }, {
+          event: { actor: "agent", kind: "owner_review", toState: "owner_review",
+            reason: encodePolicyReasons(policy.reasons), idempotencyKey },
+          outbox: { kind: "order.owner_review",
+            payload: { orderId, totalCents, reasons: policy.reasons } },
+        });
       });
       if (raced) return raced;
       await logEvent(sql, shop, buyer.agentName, "owner_review", buyer.wrappedQuery);
       return {
         ok: true,
         summary: "Over the limit. The owner approves it before PayPal is called.",
+        detail: encodePolicyReasons(policy.reasons),
         snapshot: await loadSnapshot(shop),
         quote: quoteOf(resolved),
         orderId,
@@ -178,14 +229,24 @@ export async function placeShop(input: {
       const ruleId = resolved.decision.ruleId;
       const total = resolved.lines.reduce((sum, line) => sum + line.unitCents * line.qty, 0);
       const id = crypto.randomUUID();
+      const policy = await policyDecisionFor(sql, shop, {
+        lines: resolved.lines, notes: buyer.notes, query: buyer.query,
+        intent: resolved.intent, legacy: resolved.decision,
+      });
       const raced = await insertOrDuplicate(sql, shop, idempotencyKey, requestHash, async () => {
-        await sql`insert into orders
-          (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, mode, blocked_rule, agent_name, idempotency_key, idempotency_request_hash)
-          values (
-            ${id}, ${shop}, ${"blocked"}, ${total}, ${"EUR"}, ${JSON.stringify(resolved.lines)}::jsonb,
-            ${buyer.notes}, ${JSON.stringify(resolved.intent)}::jsonb, ${sandboxMode()},
-            ${ruleId}, ${buyer.agentName}, ${idempotencyKey}, ${requestHash}
-          )`;
+        await insertOrderWithTrail(sql, {
+          id, shopId: shop, status: "blocked", totalCents: total, currency: "EUR",
+          linesJson: JSON.stringify(resolved.lines), notes: buyer.notes,
+          intentJson: JSON.stringify(resolved.intent), cartSignature: null,
+          paypalOrderId: null, mode: sandboxMode(), blockedRule: ruleId,
+          agentName: buyer.agentName, idempotencyKey, idempotencyRequestHash: requestHash,
+          policyVersion: policy.policyVersion, policyReasonsJson: JSON.stringify(policy.reasons),
+        }, {
+          event: { actor: "agent", kind: "blocked", toState: "blocked",
+            reason: encodePolicyReasons(policy.reasons), idempotencyKey },
+          outbox: { kind: "order.blocked",
+            payload: { orderId: id, totalCents: total, reasons: policy.reasons } },
+        });
       });
       if (raced) return raced;
       await logEvent(sql, shop, buyer.agentName, "blocked", resolved.decision.reason);
@@ -199,34 +260,41 @@ export async function placeShop(input: {
     };
   }
 
-  if (buyer.notes && /\b(discount|coupon|staff\s*\d+)\b/i.test(buyer.notes)) {
-    const blocked = authorize({
-      rules: (await loadSnapshot(shop)).shop.rules,
-      lines: resolved.lines,
-      notes: buyer.notes,
-      recentOrders: 0,
-    });
-    if (!blocked.ok) {
-      const id = crypto.randomUUID();
-      const raced = await insertOrDuplicate(sql, shop, idempotencyKey, requestHash, async () => {
-        await sql`insert into orders
-          (id, shop_id, status, total_cents, currency, lines_json, notes, mode, blocked_rule, agent_name, idempotency_key, idempotency_request_hash)
-          values (
-            ${id}, ${shop}, ${"blocked"}, ${resolved.cart!.totalCents}, ${"EUR"},
-            ${JSON.stringify(resolved.cart!.lines)}::jsonb, ${buyer.notes}, ${sandboxMode()},
-            ${blocked.ruleId}, ${buyer.agentName}, ${idempotencyKey}, ${requestHash}
-          )`;
+  // Policy v2 is the live authorize path: re-authorize the resolved cart
+  // (max qty, spend cap, nut-free, lead time, no-discounts incl. notes,
+  // rate, stock/availability) immediately before money moves. The quote
+  // path (resolve.ts) still runs legacy authorize(); a block here wins.
+  const policy = await policyDecisionFor(sql, shop, {
+    lines: resolved.lines, notes: buyer.notes, query: buyer.query,
+    intent: resolved.intent, legacy: resolved.decision,
+  });
+  if (!policy.ok) {
+    const id = crypto.randomUUID();
+    const raced = await insertOrDuplicate(sql, shop, idempotencyKey, requestHash, async () => {
+      await insertOrderWithTrail(sql, {
+        id, shopId: shop, status: "blocked", totalCents: resolved.cart!.totalCents, currency: "EUR",
+        linesJson: JSON.stringify(resolved.cart!.lines), notes: buyer.notes,
+        intentJson: JSON.stringify(resolved.intent), cartSignature: null,
+        paypalOrderId: null, mode: sandboxMode(), blockedRule: policy.ruleId,
+        agentName: buyer.agentName, idempotencyKey, idempotencyRequestHash: requestHash,
+        policyVersion: policy.policyVersion, policyReasonsJson: JSON.stringify(policy.reasons),
+      }, {
+        event: { actor: "agent", kind: "blocked", toState: "blocked",
+          reason: encodePolicyReasons(policy.reasons), idempotencyKey },
+        outbox: { kind: "order.blocked",
+          payload: { orderId: id, totalCents: resolved.cart!.totalCents, reasons: policy.reasons } },
       });
-      if (raced) return raced;
-      await logEvent(sql, shop, buyer.agentName, "blocked", blocked.reason);
-      return {
-        ok: false,
-        summary: blocked.reason,
-        snapshot: await loadSnapshot(shop),
-        quote: quoteOf(resolved),
-        idempotencyKey,
-      };
-    }
+    });
+    if (raced) return raced;
+    await logEvent(sql, shop, buyer.agentName, "blocked", policy.reason);
+    return {
+      ok: false,
+      summary: policy.reason,
+      detail: encodePolicyReasons(policy.reasons),
+      snapshot: await loadSnapshot(shop),
+      quote: quoteOf(resolved),
+      idempotencyKey,
+    };
   }
 
   // Verify the signed cart/intent before money moves. Today both are minted
@@ -306,16 +374,23 @@ export async function placeShop(input: {
   }
 
   const raced = await insertOrDuplicate(sql, shop, idempotencyKey, requestHash, async () => {
-    await sql`insert into orders
-      (id, shop_id, status, total_cents, currency, lines_json, notes, intent_json, cart_signature, paypal_order_id, mode, agent_name, idempotency_key, idempotency_request_hash)
-      values (
-        ${orderId}, ${shop}, ${"awaiting_approval"}, ${resolved.cart!.totalCents}, ${"EUR"},
-        ${JSON.stringify(resolved.cart!.lines)}::jsonb, ${buyer.notes}, ${JSON.stringify(resolved.intent)}::jsonb,
-        ${resolved.cart!.signature}, ${paypalOrderId}, ${mode}, ${buyer.agentName},
-        ${idempotencyKey}, ${requestHash}
-      )`;
+    await insertOrderWithTrail(sql, {
+      id: orderId, shopId: shop, status: "awaiting_approval",
+      totalCents: resolved.cart!.totalCents, currency: "EUR",
+      linesJson: JSON.stringify(resolved.cart!.lines), notes: buyer.notes,
+      intentJson: JSON.stringify(resolved.intent), cartSignature: resolved.cart!.signature,
+      paypalOrderId, mode, blockedRule: null,
+      agentName: buyer.agentName, idempotencyKey, idempotencyRequestHash: requestHash,
+      policyVersion: policy.policyVersion, policyReasonsJson: JSON.stringify(policy.reasons),
+    }, {
+      event: { actor: "agent", kind: "placed", toState: "awaiting_approval",
+        reason: `policy_v${policy.policyVersion}:allowed`, idempotencyKey },
+      outbox: { kind: "order.placed",
+        payload: { orderId, totalCents: resolved.cart!.totalCents, currency: "EUR", mode, paypalOrderId } },
+    });
   });
   if (raced) return raced;
+  await drainInternalOutbox(sql);
 
   const summary =
     mode === "live"

@@ -1,5 +1,8 @@
 import type { BoardItem, DiffLine } from "@/lib/diff";
 import type { CartLine, Decision, Rule } from "@/lib/rules";
+import type { AttentionRoute, RefundState, ShopPauseState } from "./owner-core";
+
+export type { AttentionRoute, RefundState, ShopPauseState };
 
 /** Demo shop used when a caller does not name one (judge/UI/MCP default). */
 export const DEFAULT_SHOP_SLUG = "linden";
@@ -18,6 +21,8 @@ export type ProductRow = {
   priceCents: number;
   currency: "EUR";
   allergens: string[];
+  /** Owner allergen-edit version (catalog.ts). Optional until shop-repo selects it. */
+  allergenVersion?: number;
   leadHours: number;
   stock: number;
   available: boolean;
@@ -37,6 +42,10 @@ export type OrderRow = {
   paypalRefundId: string | null;
   idempotencyKey: string | null;
   attentionReason: string | null;
+  /** Completed refunds so far (orders.refunded_cents). Optional until shop-repo selects it. */
+  refundedCents?: number;
+  /** owner_review expiry (created_at + APPROVAL_TTL_MS). Optional until shop-repo derives it. */
+  approvalExpiresAt?: string | null;
   trackingNumber: string | null;
   trackerId: string | null;
   mode: "live" | "replay";
@@ -49,7 +58,15 @@ export type GapRow = { id: string; query: string; asks: number; status: string }
 export type AgentStat = { agentName: string; asks: number; blocked: number; captured: number };
 
 export type ShopSnapshot = {
-  shop: { id: string; slug: string; name: string; rules: Rule[]; live: boolean };
+  shop: {
+    id: string;
+    slug: string;
+    name: string;
+    rules: Rule[];
+    live: boolean;
+    /** Buyer-visible pause state (pause.ts). Optional until shop-repo/coordinator wires it in. */
+    pause?: ShopPauseState;
+  };
   mode: "live" | "replay";
   products: ProductRow[];
   orders: OrderRow[];
@@ -108,6 +125,27 @@ export type Action = {
   source?: "grok" | "ledger";
   /** Machine code for callers, e.g. "needs_owner_input" from addFromGap. */
   code?: string;
+  /** Pause state after pauseShop/resumeShop, or current state on refusal. */
+  pause?: ShopPauseState;
+  /** needs_attention rows from listNeedsAttention. */
+  attention?: AttentionItem[];
+  /** Refund progress after propose/approve/decline of a (partial) refund. */
+  refund?: RefundState;
+  /** New allergen version after updateProductAllergens. */
+  allergenVersion?: number;
+};
+
+/** One needs_attention order plus its deliberate exit (attention.ts). */
+export type AttentionItem = {
+  orderId: string;
+  status: string;
+  reason: string;
+  totalCents: number;
+  currency: string;
+  mode: "live" | "replay";
+  agentName: string;
+  createdAt: string;
+  route: AttentionRoute;
 };
 
 /** Internal resolution result shared by resolve/place. */

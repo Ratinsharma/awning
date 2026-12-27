@@ -4,10 +4,22 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { menuForAgent, orderStatus, placeShop, quoteShop } from "./shop.server";
 import { buyerFields, wrapUntrusted } from "./untrusted";
+import { getSql } from "./db";
+import { DbApiKeyStore, parseApiKeyPrefix } from "@/infra/tenancy/api-keys";
+import type { ApiScope } from "@/infra/tenancy/tenancy";
 
-function cors(response: Response): Response {
+function cors(response: Response, request?: Request): Response {
   const headers = new Headers(response.headers);
-  headers.set("access-control-allow-origin", "*");
+  // Exact-origin allowlist (AWNING_CORS_ORIGINS, comma-separated; "*" only
+  // on explicit operator opt-in). Unset = no browser CORS grant; non-browser
+  // agent clients are unaffected.
+  const allowlist = (process.env.AWNING_CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const origin = request?.headers.get("origin") ?? null;
+  if (allowlist.includes("*")) headers.set("access-control-allow-origin", "*");
+  else if (origin && allowlist.includes(origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.append("vary", "Origin");
+  }
   headers.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
   headers.set(
     "access-control-allow-headers",
@@ -17,8 +29,8 @@ function cors(response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function json(body: unknown, status = 200) {
-  return cors(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+function json(body: unknown, status = 200, request?: Request) {
+  return cors(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }), request);
 }
 
 // Phase 0 abuse brake: per-IP token bucket for MCP POSTs (single-instance,
@@ -41,56 +53,99 @@ function text(payload: unknown) {
 }
 
 /**
- * MCP auth: if AWNING_MCP_API_KEY is set, every request must present it
- * as `x-awning-api-key` or `Authorization: Bearer <key>` (constant-time
- * compare). Unset = open, for the judge demo only, with a loud warning.
- * Scopes: not yet split — one key grants browse/ask/quote/place_order/
- * order_status. Deferred: per-shop keys + read vs order scopes
- * (integrator: mint keys per shop, check scope per tool here).
+ * MCP auth (Phase 5-A scoped keys live):
+ * - Per-shop DB keys `awnk_<prefix>_<secret>` (api_keys, migration 0005;
+ *   minted/revoked via awning.functions mintMcpApiKey/revokeMcpApiKey):
+ *   verified against the DB for THIS shop, scopes enforced per tool
+ *   (browse_menu/ask/order_status=browse, quote=quote, place_order=order).
+ *   Revoked/expired/wrong-shop keys get 401; missing scope gets a tool
+ *   error naming the required scope. last_used_at is stamped on success.
+ * - Legacy AWNING_MCP_API_KEY env key: full scopes (constant-time compare).
+ * - Neither presented and env key unset: open, judge demo only, loud warning.
+ * - A presented key that matches neither is 401 even in open-demo mode:
+ *   presenting a bad/revoked scoped key must never silently downgrade to
+ *   anonymous full access.
  * Shops: AWNING_SHOPS comma-list allowlist, default "linden" demo only;
- * unknown slugs 404 rather than auto-creating a shop.
+ * unknown slugs 404 rather than auto-creating a shop. Note shop id ==
+ * slug in the current schema seeding (shops.id = slug); scoped keys are
+ * bound to that id.
  */
+export type McpAuth =
+  | { ok: true; scopes: ApiScope[]; via: "api-key" | "env-key" | "open-demo"; apiKeyId?: string }
+  | { ok: false; reason: string };
+
+const ALL_SCOPES: ApiScope[] = ["browse", "quote", "order"];
 let warnedOpenMcp = false;
-function mcpAuthorized(request: Request): boolean {
-  const expected = process.env.AWNING_MCP_API_KEY?.trim();
-  if (!expected) {
-    if (!warnedOpenMcp) {
-      warnedOpenMcp = true;
-      console.warn("[awning-mcp] AWNING_MCP_API_KEY unset: MCP endpoint is OPEN (demo only).");
-    }
-    return true;
-  }
+
+export async function mcpAuth(request: Request, slug: string): Promise<McpAuth> {
   const bearer = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
   const presented = request.headers.get("x-awning-api-key") || bearer || "";
-  const digest = (v: string) => createHash("sha256").update(v).digest();
-  return timingSafeEqual(digest(presented), digest(expected));
+  if (presented && parseApiKeyPrefix(presented)) {
+    try {
+      const store = new DbApiKeyStore(await getSql());
+      const result = await store.verify(presented, { shopId: slug });
+      if (!result.ok) return { ok: false, reason: result.reason };
+      return { ok: true, scopes: result.record.scopes, via: "api-key", apiKeyId: result.record.id };
+    } catch (error) {
+      console.error("[awning-mcp] api key lookup failed", error instanceof Error ? error.message : error);
+      return { ok: false, reason: "auth-unavailable" };
+    }
+  }
+  const expected = process.env.AWNING_MCP_API_KEY?.trim();
+  if (expected) {
+    const digest = (v: string) => createHash("sha256").update(v).digest();
+    return presented && timingSafeEqual(digest(presented), digest(expected))
+      ? { ok: true, scopes: ALL_SCOPES, via: "env-key" }
+      : { ok: false, reason: presented ? "bad-key" : "key-required" };
+  }
+  if (presented) return { ok: false, reason: "bad-key" };
+  if (!warnedOpenMcp) {
+    warnedOpenMcp = true;
+    console.warn("[awning-mcp] AWNING_MCP_API_KEY unset and no scoped key presented: MCP endpoint is OPEN (demo only).");
+  }
+  return { ok: true, scopes: ALL_SCOPES, via: "open-demo" };
 }
+
 function knownShop(slug: string): boolean {
   const allow = (process.env.AWNING_SHOPS || "linden").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   return allow.includes(slug.toLowerCase());
 }
 
-function shopServer(slug: string) {
+function shopServer(slug: string, auth: Extract<McpAuth, { ok: true }>) {
+  const scopeError = (required: ApiScope) =>
+    auth.scopes.includes(required)
+      ? null
+      : text({ ok: false, error: "missing-scope", required_scope: required,
+          summary: `This API key does not hold the '${required}' scope for this shop.` });
   const server = new McpServer({ name: "awning", version: "1.0.0" });
 
   server.registerTool(
     "browse_menu",
     { description: "List what this chalkboard shop can sell, with prices stored outside PayPal.", title: "Browse menu" },
-    async () => text(await menuForAgent(slug)),
+    async () => scopeError("browse") ?? text(await menuForAgent(slug)),
   );
 
   server.registerTool(
     "ask",
     {
       title: "Ask the shop",
-      description: "Ask if the shop can make something. Unmatched requests are logged as demand gaps. Cart API shaped validation_issues come back when it cannot.",
-      inputSchema: { query: z.string() },
+      description: "Ask if the shop can make something. Unmatched requests are logged as demand gaps. Cart API shaped validation_issues come back when it cannot. With notify_contact + notify_consent=true, the buyer is waitlisted (consent recorded, 90-day expiry) for when the item appears.",
+      inputSchema: { query: z.string(), notify_contact: z.string().max(120).optional(), notify_consent: z.boolean().optional() },
     },
-    async ({ query }) => {
+    async ({ query, notify_contact, notify_consent }) => {
+      const denied = scopeError("browse");
+      if (denied) return denied;
       const buyer = buyerFields({ query, agentName: "mcp" });
       if (!buyer.ok) return text({ ok: false, summary: buyer.summary, untrusted_query: wrapUntrusted(String(query).slice(0, 500)) });
       const result = await quoteShop(buyer.query, buyer.agentName, false, slug);
-      return text({ ...result.quote, untrusted_query: buyer.wrappedQuery });
+      let waitlist: unknown = null;
+      if (notify_contact && notify_consent && result.quote?.status !== "READY") {
+        const { recordWaitlistAsk } = await import("@/app/waitlist");
+        waitlist = await recordWaitlistAsk(await getSql(), {
+          shopId: slug, query: buyer.query, contact: notify_contact, consent: true, channel: "mcp",
+        });
+      }
+      return text({ ...result.quote, waitlist, untrusted_query: buyer.wrappedQuery });
     },
   );
 
@@ -102,6 +157,8 @@ function shopServer(slug: string) {
       inputSchema: { query: z.string(), use_alternatives: z.boolean().optional() },
     },
     async ({ query, use_alternatives }) => {
+      const denied = scopeError("quote");
+      if (denied) return denied;
       const buyer = buyerFields({ query, agentName: "mcp" });
       if (!buyer.ok) return text({ ok: false, summary: buyer.summary, untrusted_query: wrapUntrusted(String(query).slice(0, 500)) });
       const result = await quoteShop(buyer.query, buyer.agentName, Boolean(use_alternatives), slug);
@@ -130,6 +187,8 @@ function shopServer(slug: string) {
       },
     },
     async ({ query, notes, use_alternatives, idempotency_key }) => {
+      const denied = scopeError("order");
+      if (denied) return denied;
       const buyer = buyerFields({ query, notes, agentName: "mcp" });
       if (!buyer.ok) return text({ ok: false, summary: buyer.summary, untrusted_query: wrapUntrusted(String(query).slice(0, 500)) });
       const result = await placeShop({
@@ -165,6 +224,8 @@ function shopServer(slug: string) {
       inputSchema: { order_id: z.string() },
     },
     async ({ order_id }) => {
+      const denied = scopeError("browse");
+      if (denied) return denied;
       const result = await orderStatus(order_id, slug);
       if (!result.ok) return text(result);
       // Redact owner/buyer-sensitive fields: no notes, signatures,
@@ -178,29 +239,30 @@ function shopServer(slug: string) {
 }
 
 export async function handleShopMcp(slug: string, request: Request): Promise<Response> {
-  if (!knownShop(slug)) return json({ error: "Unknown shop." }, 404);
-  if (!mcpAuthorized(request)) return json({ error: "MCP API key required." }, 401);
-  if (request.method === "POST" && mcpRateLimited(request)) return json({ error: "Rate limited. Retry shortly." }, 429);
-  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
+  if (!knownShop(slug)) return json({ error: "Unknown shop." }, 404, request);
+  const auth = await mcpAuth(request, slug);
+  if (!auth.ok) return json({ error: "MCP API key required.", reason: auth.reason }, 401, request);
+  if (request.method === "POST" && mcpRateLimited(request)) return json({ error: "Rate limited. Retry shortly." }, 429, request);
+  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }), request);
   if (request.method === "GET" && !request.headers.get("accept")?.includes("text/event-stream")) {
     return json({
       name: "awning",
       shop: slug,
       transport: "mcp-streamable-http",
       tools: ["browse_menu", "ask", "quote", "place_order", "order_status"],
-      auth: process.env.AWNING_MCP_API_KEY?.trim() ? "x-awning-api-key header required" : "open (demo)",
+      auth: auth.via, scopes: auth.scopes,
     });
   }
   try {
-    const server = shopServer(slug);
+    const server = shopServer(slug, auth);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
     await server.connect(transport);
-    return cors(await transport.handleRequest(request));
+    return cors(await transport.handleRequest(request), request);
   } catch (error) {
     console.error("[awning-mcp]", error instanceof Error ? error.message : error);
-    return json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null }, 500);
+    return json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null }, 500, request);
   }
 }

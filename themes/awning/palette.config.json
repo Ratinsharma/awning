@@ -1,0 +1,115 @@
+{
+  "modeStrategy": "light-and-dark",
+  "families": [
+    {
+      "id": "accent",
+      "name": "Accent",
+      "seed": "#c4622d",
+      "anchors": [
+        {
+          "mode": "light",
+          "stop": 55,
+          "color": "#c4622d",
+          "policy": "exact"
+        },
+        {
+          "mode": "dark",
+          "stop": 55,
+          "color": "#c4622d",
+          "policy": "exact"
+        }
+      ]
+    },
+    {
+      "id": "neutral",
+      "name": "Neutral",
+      "seed": "#8a7e72",
+      "kind": "neutral",
+      "anchors": [
+        {
+          "mode": "light",
+          "stop": 55,
+          "color": "#8a7e72",
+          "policy": "exact"
+        },
+        {
+          "mode": "dark",
+          "stop": 55,
+          "color": "#8a7e72",
+          "policy": "exact"
+        }
+      ]
+    },
+    {
+      "id": "success",
+      "name": "Success",
+      "seed": "#5f6b3a",
+      "anchors": [
+        {
+          "mode": "light",
+          "stop": 45,
+          "color": "#5f6b3a",
+          "policy": "exact"
+        },
+        {
+          "mode": "dark",
+          "stop": 45,
+          "color": "#5f6b3a",
+          "policy": "exact"
+        }
+      ]
+    },
+    {
+      "id": "warning",
+      "name": "Warning",
+      "seed": "#c4841d",
+      "anchors": [
+        {
+          "mode": "light",
+          "stop": 60,
+          "color": "#c4841d",
+          "policy": "exact"
+        }
+      ]
+    },
+    {
+      "id": "danger",
+      "name": "Danger",
+      "seed": "#a33b2b",
+      "anchors": [
+        {
+          "mode": "light",
+          "stop": 40,
+          "color": "#a33b2b",
+          "policy": "exact"
+        },
+        {
+          "mode": "dark",
+          "stop": 40,
+          "color": "#a33b2b",
+          "policy": "exact"
+        }
+      ]
+    },
+    {
+      "id": "info",
+      "name": "Info",
+      "seed": "#8a7e72",
+      "anchors": [
+        {
+          "mode": "light",
+          "stop": 55,
+          "color": "#8a7e72",
+          "policy": "exact"
+        },
+        {
+          "mode": "dark",
+          "stop": 55,
+          "color": "#8a7e72",
+          "policy": "exact"
+        }
+      ]
+    }
+  ],
+  "vibrancy": 42
+}

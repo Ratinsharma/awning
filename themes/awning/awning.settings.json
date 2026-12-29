@@ -1,0 +1,109 @@
+{
+  "name": "awning",
+  "like": "neutral",
+  "mode": "light-only",
+  "settings": [
+    {
+      "thing": "accent",
+      "value": "#C4622D",
+      "source": "dial"
+    },
+    {
+      "thing": "neutral",
+      "value": "#8A7E72",
+      "source": "dial"
+    },
+    {
+      "thing": "success",
+      "value": "#5F6B3A",
+      "source": "dial"
+    },
+    {
+      "thing": "warning",
+      "value": "#C4841D",
+      "source": "dial"
+    },
+    {
+      "thing": "danger",
+      "value": "#A33B2B",
+      "source": "dial"
+    },
+    {
+      "thing": "info",
+      "value": "#8A7E72",
+      "source": "dial"
+    },
+    {
+      "thing": "vibrancy",
+      "value": "42",
+      "source": "dial"
+    },
+    {
+      "thing": "corners",
+      "value": "medium",
+      "source": "dial"
+    },
+    {
+      "thing": "spacing",
+      "value": "roomy",
+      "source": "dial"
+    },
+    {
+      "thing": "type",
+      "value": "editorial",
+      "source": "dial"
+    },
+    {
+      "thing": "text-size",
+      "value": "large",
+      "source": "dial"
+    },
+    {
+      "thing": "headings",
+      "value": "medium",
+      "source": "dial",
+      "axis": "weight"
+    },
+    {
+      "thing": "surfaces",
+      "value": "outlined",
+      "source": "dial"
+    },
+    {
+      "thing": "buttons",
+      "value": "solid",
+      "source": "dial"
+    },
+    {
+      "thing": "--color-background-body",
+      "value": "#F7F3EE",
+      "source": "token"
+    },
+    {
+      "thing": "font",
+      "value": "inter",
+      "source": "dial",
+      "on": "body"
+    },
+    {
+      "thing": "font",
+      "value": "inter",
+      "source": "dial",
+      "on": "heading"
+    },
+    {
+      "thing": "--shadow-inset-hover",
+      "value": "inset 0px 0px 0px 2px #c4622d4D",
+      "source": "token",
+      "note": "no part the editor rendered reads --shadow-inset-hover (each part is rendered once, with its default props, so a variant that reads it may be missed); it is set as asked, and reaches any part that reads it"
+    },
+    {
+      "thing": "--shadow-inset-selected",
+      "value": "inset 0px 0px 0px 2px #c4622d80",
+      "source": "token",
+      "note": "no part the editor rendered reads --shadow-inset-selected (each part is rendered once, with its default props, so a variant that reads it may be missed); it is set as asked, and reaches any part that reads it"
+    }
+  ],
+  "lifted": [],
+  "palette": "8fb68e54150367a78f709805872de91ac694a0a9bddc7e76744df0798bfeb10c"
+}

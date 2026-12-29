@@ -1,60 +1,46 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { Shell } from "@/components/shell";
+import { createFileRoute } from "@tanstack/react-router";
+import { Button } from "@astryxdesign/core/Button";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Item } from "@astryxdesign/core/Item";
+import { List } from "@astryxdesign/core/List";
+import { Stack } from "@astryxdesign/core/Stack";
+import { Text } from "@astryxdesign/core/Text";
 
 export const Route = createFileRoute("/")({ component: Home });
 
+const STEPS = [
+  ["Ask", "An agent asks for something missing."],
+  ["Add", "One tap puts it on the board."],
+  ["Buy", "The same agent checks out."],
+] as const;
+
 function Home() {
   return (
-    <Shell>
-      <p className="font-mono text-xs uppercase tracking-widest text-primary">Chalkboard to checkout</p>
-      <h1 className="max-w-xl text-4xl leading-tight">Your chalkboard is the API.</h1>
-      <p className="max-w-xl text-lg leading-relaxed text-muted">
+    <Stack direction="vertical" gap={4} padding={4} maxWidth="48rem">
+      <Text color="accent">Chalkboard to checkout</Text>
+      <Heading level={1} type="display-3">
+        Your chalkboard is the API.
+      </Heading>
+      <Text>
         An agent asks Linden for something that is not on the board. You add it in one tap. The same agent buys it,
         and PayPal captures the payment.
-      </p>
-      <img
-        src="/boards/opening.jpg"
-        alt="Sample chalkboard for Linden, a café with no website"
-        className="w-full rounded-2xl border border-line"
-      />
-      <ol className="grid gap-2 sm:grid-cols-3">
-        {[
-          ["1", "Ask", "An agent asks for something missing."],
-          ["2", "Add", "One tap puts it on the board."],
-          ["3", "Buy", "The same agent checks out."],
-        ].map(([n, title, body]) => (
-          <li key={n} className="rounded-2xl border border-line bg-surface p-3">
-            <p className="font-mono text-xs text-primary">{n}</p>
-            <p className="text-base">{title}</p>
-            <p className="text-sm text-muted">{body}</p>
-          </li>
+      </Text>
+      <List hasDividers>
+        {STEPS.map(([title, body]) => (
+          <Item key={title} as="li" label={title} description={<Text color="secondary">{body}</Text>} />
         ))}
-      </ol>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Link
-          to="/judge"
-          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-bg"
-        >
-          Run the judge tour
-        </Link>
-        <Link
-          to="/shop"
-          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-line px-4 text-sm font-medium text-fg"
-        >
-          Open the shop
-        </Link>
-        <Link
-          to="/buy"
-          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-line px-4 text-sm font-medium text-fg"
-        >
-          Open the buyer
-        </Link>
-      </div>
-      <p className="text-sm leading-relaxed text-muted">
+      </List>
+      <Stack direction="horizontal" gap={2} wrap="wrap">
+        <Button href="/judge" label="Run the judge tour" variant="primary" />
+        <Button href="/shop" label="Open the shop" variant="secondary" />
+        <Button href="/buy" label="Open the buyer" variant="ghost" />
+      </Stack>
+      <img src="/boards/opening.jpg" alt="Sample chalkboard for Linden, a café with no website" />
+      <Text color="secondary">
         Linden is a sample café, not a filmed owner. Until sandbox keys are connected, money movement is labelled
         Replay. Prices stay in Awning. PayPal product records do not hold them. Mandates follow the AP2 shape and are
         not a certified implementation.
-      </p>
-    </Shell>
+      </Text>
+    </Stack>
   );
 }

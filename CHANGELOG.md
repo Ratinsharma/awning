@@ -7,6 +7,14 @@ pre-1.0: no releases are tagged yet, versions are not promised, and
 
 ## Unreleased
 
+### Changed
+
+- README is a short front door. The status table, judge tour, and
+  architecture diagram moved to `docs/detail.md`. The 6.5/10 and
+  2.5/10 scores are gone. Security docs match the code: `src/start.ts`
+  applies security headers, and MCP CORS is an exact-origin allowlist
+  (`AWNING_CORS_ORIGINS`), not a hardcoded `*`.
+
 ### Added
 
 - Eval fixtures and runner: synthetic matching (72), rules-compilation

@@ -33,8 +33,11 @@ incapable of granting authority the caller did not present.
   nothing a buyer agent types — including calling itself "owner" —
   grants them (injection inj-036).
 - Abuse brake today: per-IP in-memory token bucket on MCP POSTs
-  (60/min) plus the shop's deterministic rate rule. CORS is currently
-  `*`; both are Phase 0 brakes, not a quota system.
+  (60/min) plus the shop's deterministic rate rule. That bucket is a
+  Phase 0 brake, not a quota system. CORS is an exact-origin allowlist
+  (`AWNING_CORS_ORIGINS` in `src/lib/mcp.server.ts`). Unset sends no
+  `access-control-allow-origin`. `*` is sent only when the allowlist
+  contains `*`. Security headers are applied in `src/start.ts`.
 
 ## Consequences
 
@@ -46,10 +49,11 @@ incapable of granting authority the caller did not present.
   from the query itself instead of a server-verified signed mandate
   (inj-015), self-asserted agent names, `order_status` authorised by
   unguessable id alone (no 128-bit access token hashed at rest yet),
-  wildcard CORS, single-instance rate limiting, and vision/LLM cost
+  `*` CORS only when the operator puts `*` in `AWNING_CORS_ORIGINS`,
+  single-instance rate limiting, and vision/LLM cost
   exposure if board-reading is ever exposed without the owner gate.
 - Deferred in order: per-agent hashed API keys with scopes, signed
-  spend mandates, token buckets in a shared store, CORS allowlist and
-  security headers, MCP schema snapshot contract test (breaking change
+  spend mandates, token buckets in a shared store, MCP schema snapshot
+  contract test (breaking change
   = visible diff), and generated MCP docs from the zod schemas so docs
   cannot drift.

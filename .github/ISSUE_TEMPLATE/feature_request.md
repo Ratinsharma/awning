@@ -18,7 +18,7 @@ assignees: ""
 
 ## Fit with the roadmap
 
-<!-- Check README's status/deferred table and docs/adr/ first.
+<!-- Check docs/detail.md status/deferred table and docs/adr/ first.
      Several obvious features (webhooks, ledger, RBAC, tenancy) are
      sequenced deliberately — say where this fits or why it should
      jump the queue. -->

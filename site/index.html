@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Linden — browser-only sample</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="awning" aria-hidden="true"></div>
+    <main>
+      <header class="top">
+        <p class="chips">
+          <span class="chip">Browser-only</span>
+          <span class="chip">Sample data</span>
+        </p>
+        <h1>Linden</h1>
+        <p class="one-line">
+          This is a browser-only Awning page: Linden is a sample shop, and it cannot take a real payment or run a real kitchen.
+        </p>
+        <p class="pay">
+          Captures on this page are not PayPal payments. No order leaves the browser.
+        </p>
+        <p class="links">
+          <a href="https://github.com/Ratinsharma/awning">Repo</a>
+          <a href="https://claude.ai/artifact/6j6SDJ9r4msJbLLicwhDzA">Artifact</a>
+        </p>
+      </header>
+
+      <section class="facts" aria-label="Sample shop">
+        <p>
+          <strong id="shop-name">Linden</strong>
+          <span id="shop-flags"> · Europe/Dublin · EUR · demo=true · live=false</span>
+        </p>
+        <p id="sources">
+          Board prices and the sample ask are copied from src/lib/boards.ts. The only off-board price is the Gluten-free brownie row in that file. Shop flags are from migrations/0005_tenancy.sql.
+        </p>
+        <p id="isolation">
+          Refreshing starts a new board. Two tabs do not share a board. What you type stays in this tab's memory until you refresh or start a new board.
+        </p>
+        <p>This tab: <strong id="session-id"></strong></p>
+      </section>
+
+      <div class="layout">
+        <section class="board-wrap" aria-labelledby="board-heading">
+          <h2 id="board-heading">Board</h2>
+          <ul id="board"></ul>
+        </section>
+
+        <section class="counter" aria-labelledby="ask-heading">
+          <h2 id="ask-heading">Ask</h2>
+          <label for="ask">Ask for something that is not on the board</label>
+          <textarea id="ask" rows="3" maxlength="500"></textarea>
+          <div class="row">
+            <button type="button" id="do-ask">Ask the counter</button>
+            <button type="button" id="new-board">Start a new board</button>
+          </div>
+          <p id="rules"></p>
+          <p id="minute"></p>
+          <div id="gaps"></div>
+          <h2>Order</h2>
+          <label for="notes">Note on this order (stays in this tab)</label>
+          <input id="notes" type="text" maxlength="200" autocomplete="off" />
+          <div class="row">
+            <button type="button" id="place">Place order</button>
+          </div>
+          <p id="flash" role="status"></p>
+          <div id="preview"></div>
+          <div id="slip"></div>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

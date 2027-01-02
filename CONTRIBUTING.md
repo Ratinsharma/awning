@@ -71,7 +71,7 @@ Check the deferred list in the README before building something large — severa
   context/decision/consequences/status, index updated in the same PR).
   Proposed ADRs must say what stands in place meanwhile — an ADR is
   not evidence a feature exists.
-- Behaviour or limit changes update README's status table, SECURITY's
+- Behaviour or limit changes update the status table in `docs/detail.md`, SECURITY's
   known limitations, the relevant runbook (`docs/runbooks/`), and
   CHANGELOG's Unreleased section in the same PR.
 - Community standards: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

@@ -25,8 +25,9 @@ Rating, two axes so neither flatters the other:
 
 - **As a demo / engineering artefact: 5.5/10.** Deterministic rules,
   idempotent money decisions, redacted agent surface, 310+ tests,
-  honest docs. Held back by unwired cores and missing response
-  headers (below).
+  honest docs. Held back by unwired cores. Response headers are
+  applied in `src/start.ts`. The "missing headers" note below is the
+  2026-12-27 inspection, not the current code.
 - **As a product taking real orders: 2/10.** One sample shop, no live
   payments, no onboarding/discovery, no RLS, no MFA, no real WhatsApp,
   no pen test. The blockers list at the end is the distance to 3+.
@@ -94,9 +95,11 @@ refund, board commit) print `MANUAL` — never counted as passed.
 
 Verified 2026-12-27 against a local demo dev server
 (`AWNING_DEMO_MODE=1`, port 18081): **14 pass, 0 fail, 3 warn,
-6 manual**. The 3 warns are the headers/CORS findings below.
-`--expect-headers` promotes header warns to failures (verified: exit
-1 today) — flip it on in CI the day the wiring lands.
+6 manual**. The 3 warns were the headers/CORS findings recorded that
+day. `--expect-headers` promotes header warns to failures (that run
+exited 1). Headers are now applied in `src/start.ts`, and MCP CORS is
+the allowlist in `src/lib/mcp.server.ts`. This doc fix did not re-run
+the script. There is no workflow in `.github/` that runs it.
 Mutating steps refuse non-localhost bases without `--allow-remote`;
 `--read-only` skips them.
 
@@ -118,18 +121,33 @@ some bucket): **56×200, 34×429, first 429 at request #54**, p50
 375ms / p95 1010ms (dev server + PGlite; not a performance claim).
 Health mode: 50×200, p50 100ms.
 
-## Security headers / CORS: findings + module
+## Security headers / CORS
 
-Inspected live (demo dev server, 2026-12-27): `/healthz`, `/readyz`,
-`/judge` and `/shops/linden/mcp` returned **no** CSP,
-`x-content-type-options`, `x-frame-options`, `referrer-policy` or
-`permissions-policy`. MCP answered
-`access-control-allow-origin: *` (hardcoded in `mcp.server.ts`
-`cors()`), and an `OPTIONS` preflight was answered by Vite's dev
-middleware, not the app — production preflight behaviour is therefore
-unverified. `vercel.json` sets no headers either.
+Current code (behaviour not changed by this doc fix):
 
-New module `src/lib/security-headers.ts` (pure, 100% line coverage):
+- `src/start.ts` applies `applySecurityHeaders` on each request.
+- `src/routes/shops/$slug/mcp.ts` calls `handleShopMcp` from
+  `src/lib/mcp.server.ts`.
+- `mcp.server.ts` `cors()` sets `access-control-allow-origin` only when
+  `AWNING_CORS_ORIGINS` contains `*` or equals the request `Origin`.
+  Unset env sends no Allow-Origin. It is not a hardcoded wildcard.
+  It does not call `corsDecision()`; the allowlist is inline.
+- `.env.example` documents `AWNING_CORS_ORIGINS`.
+
+### What a 2026-12-27 demo server returned
+
+Inspected that day: `/healthz`, `/readyz`, `/judge` and
+`/shops/linden/mcp` returned **no** CSP, `x-content-type-options`,
+`x-frame-options`, `referrer-policy` or `permissions-policy`. MCP
+answered `access-control-allow-origin: *`. An `OPTIONS` preflight was
+answered by Vite's dev middleware, not the app — production preflight
+was unverified then and was not re-checked for this doc fix. That
+inspection does not match the code above. `vercel.json` sets no
+headers.
+
+### Module
+
+`src/lib/security-headers.ts` is pure and has no I/O. A 2026-12-27 coverage run called its line coverage 100%. That run was not repeated for this doc fix.
 
 - `securityHeaders({profile, https, cspReportOnly})` — `html` profile:
   CSP (`default-src 'self'`, `frame-ancestors 'none'`, `object-src
@@ -149,54 +167,22 @@ New module `src/lib/security-headers.ts` (pure, 100% line coverage):
   opt-in and never with credentials.
 - `missingSecurityHeaders(...)` for scripts/CI.
 
-### Wiring needed (integrator — routes/root/start are not Team E's)
+### Wiring
 
-1. New `src/start.ts` (verify auto-discovery against the installed
-   TanStack Start version before relying on it; if it is not picked
-   up, register the same middleware wherever the Start instance is
-   created):
+1. Landed. `src/start.ts` is the request middleware that applies
+   `applySecurityHeaders` (html profile, or api for `/healthz`,
+   `/readyz`, and paths ending in `/mcp`).
+2. Landed as an inline allowlist in `src/lib/mcp.server.ts` `cors()`,
+   not as a call to `corsDecision`. Unset `AWNING_CORS_ORIGINS` sends
+   no browser CORS grant. `*` only when the allowlist contains `*`.
+   `.env.example` documents the variable.
+3. Not done in this doc fix: `node scripts/e2e-judge-tour.mjs
+   --expect-headers --strict-cors` was not re-run, and no workflow in
+   this repo runs it. `OPTIONS` preflight on a production build was
+   not re-checked.
 
-```ts
-import { createMiddleware, createStart } from "@tanstack/react-start";
-import { applySecurityHeaders } from "@/lib/security-headers";
-
-const securityHeadersMiddleware = createMiddleware({ type: "request" }).server(
-  async ({ request, pathname, next }) => {
-    const result = await next();
-    const isApi = pathname === "/healthz" || pathname === "/readyz" || pathname.endsWith("/mcp");
-    const https =
-      new URL(request.url).protocol === "https:" ||
-      request.headers.get("x-forwarded-proto") === "https";
-    return {
-      ...result,
-      response: applySecurityHeaders(result.response, {
-        profile: isApi ? "api" : "html",
-        https,
-        // First deploy only: prove the CSP report-only, then drop this.
-        cspReportOnly: process.env.AWNING_CSP_REPORT_ONLY === "1",
-      }),
-    };
-  },
-);
-
-export const startInstance = createStart(() => ({
-  requestMiddleware: [securityHeadersMiddleware],
-}));
-```
-
-2. MCP CORS: in `src/lib/mcp.server.ts`, replace the hardcoded
-   wildcard `cors()` with `corsDecision(request.headers.get("origin"),
-parseOriginAllowlist(process.env.AWNING_CORS_ORIGINS))` and merge
-   `decision.headers` (demo keeps `AWNING_CORS_ORIGINS=*` explicitly;
-   unset = no browser CORS grant). Document the new env var in
-   `.env.example` in the same change.
-3. Then run `node scripts/e2e-judge-tour.mjs --expect-headers
---strict-cors` against the demo and add it to CI; both must pass
-   before this is called done. Also re-check `OPTIONS` preflight on
-   the production build (Nitro/Vercel), not just Vite dev.
-
-Until 1–3 land, headers/CORS are **implemented as a module, not live**
-— README says so.
+Headers and the MCP CORS allowlist are on the request path. They are
+not "module only, not live".
 
 ## Blockers (unchanged, named so Phase 5 cannot fake past them)
 

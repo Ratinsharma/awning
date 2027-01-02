@@ -3,12 +3,11 @@
  *
  * Pure, dependency-free, no I/O — unit-tested in hardening-phase5.test.ts.
  *
- * STATUS: this module is NOT wired into any route yet (routes/root are
- * owned by the integrator). Until the wiring in
- * docs/hardening-phase5.md lands, responses carry none of these headers;
- * verified live 2026-12-27 against a demo dev server: /healthz, /readyz,
- * /judge and /shops/linden/mcp returned no CSP/nosniff/frame/referrer
- * headers, and MCP answered `access-control-allow-origin: *`.
+ * STATUS: src/start.ts applies applySecurityHeaders on each request.
+ * MCP CORS is not decided here. src/lib/mcp.server.ts cors() sets
+ * access-control-allow-origin only when AWNING_CORS_ORIGINS contains
+ * "*" or equals the request Origin. Unset env sends no Allow-Origin.
+ * It is not a hardcoded wildcard.
  *
  * Profiles:
  *  - "html": browser pages. Full set incl. CSP, frame denial, COOP/CORP.
@@ -159,19 +158,17 @@ export interface CorsDecision {
 }
 
 /**
- * CORS decision for the MCP/API surface.
- *
- * Today mcp.server.ts hardcodes `access-control-allow-origin: *`. That
- * is the demo default (any browser-based agent can call it), but it must
- * not survive contact with per-shop API keys: a wildcard origin plus a
- * bearer key means any website can spend a leaked key from a victim's
- * browser. Replacement behaviour:
- *  - Origin not on the allowlist (or no Origin): no CORS headers at
- *    all. Non-browser agents (curl, server-side MCP clients) are
+ * CORS decision for the MCP/API surface. Unit-tested here.
+ * mcp.server.ts does not call this function. Its cors() sets
+ * access-control-allow-origin only when AWNING_CORS_ORIGINS contains
+ * "*" or equals the request Origin. Unset env sends no Allow-Origin.
+ * Contract of this helper:
+ *  - Origin not on the allowlist (or no Origin): no allow-origin
+ *    header. Non-browser agents (curl, server-side MCP clients) are
  *    unaffected — CORS only gates browsers.
  *  - Exact allowlist match: echo that origin, `Vary: Origin`.
- *  - Explicit "*" in the allowlist (operator opt-in, demo only): "*",
- *    and never `access-control-allow-credentials`.
+ *  - Explicit "*" in the allowlist (operator opt-in): "*", and never
+ *    `access-control-allow-credentials`.
  * Credentials are never allowed: auth is header/key based, not cookies.
  */
 export function corsDecision(

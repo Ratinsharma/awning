@@ -114,7 +114,7 @@ function auditHeaders(name, headers, expected) {
     report(
       expectHeaders ? "FAIL" : "WARN",
       `${name} security headers`,
-      `missing: ${missing.join(", ")} (module exists, wiring pending — docs/hardening-phase5.md)`,
+      `missing: ${missing.join(", ")} (src/start.ts applies applySecurityHeaders; this response did not include them)`,
     );
 }
 
@@ -171,7 +171,7 @@ async function main() {
     report(
       strictCors ? "FAIL" : "WARN",
       "MCP CORS",
-      "wildcard allow-origin * (demo default; allowlist module ready, wiring pending)",
+      "access-control-allow-origin is * (only when AWNING_CORS_ORIGINS contains *; unset sends no Allow-Origin)",
     );
   } else {
     report("PASS", "MCP CORS", `allow-origin: ${corsOrigin ?? "(none)"}`);

@@ -5,7 +5,7 @@
  *
  * STATUS: src/start.ts applies applySecurityHeaders on each request.
  * MCP CORS is not decided here. src/lib/mcp.server.ts cors() sets
- * access-control-allow-origin only when AWNING_CORS_ORIGINS contains
+ * access-control-allow-origin only when AWNING_CORS_ORIGINS has a comma-separated entry that is
  * "*" or equals the request Origin. Unset env sends no Allow-Origin.
  * It is not a hardcoded wildcard.
  *
@@ -160,7 +160,7 @@ export interface CorsDecision {
 /**
  * CORS decision for the MCP/API surface. Unit-tested here.
  * mcp.server.ts does not call this function. Its cors() sets
- * access-control-allow-origin only when AWNING_CORS_ORIGINS contains
+ * access-control-allow-origin only when AWNING_CORS_ORIGINS has a comma-separated entry that is
  * "*" or equals the request Origin. Unset env sends no Allow-Origin.
  * Contract of this helper:
  *  - Origin not on the allowlist (or no Origin): no allow-origin

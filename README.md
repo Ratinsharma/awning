@@ -12,7 +12,7 @@ Linden is the sample shop. Agents call `/shops/linden/mcp` (MCP Streamable HTTP)
 
 Owner actions (prices, rules, approvals, refunds, board changes) require `AWNING_OWNER_TOKEN` of at least 16 characters. `AWNING_DEMO_MODE=1` with no token opens those actions on the sample shop so a local tour needs no setup. Production with neither token nor demo mode denies owner actions. Do not set demo mode where real data or credentials live. See [SECURITY.md](SECURITY.md).
 
-`src/start.ts` applies `applySecurityHeaders` on every request. HTML responses get CSP, nosniff, frame, and referrer headers. `/healthz`, `/readyz`, and paths ending in `/mcp` get the API profile. MCP CORS is an exact-origin allowlist in `src/lib/mcp.server.ts`. It sets `access-control-allow-origin` only when `AWNING_CORS_ORIGINS` contains `*` or equals the request `Origin`. Unset means no `Allow-Origin`. It is not a hardcoded wildcard.
+`src/start.ts` applies `applySecurityHeaders` on every request. HTML responses get CSP, nosniff, frame, and referrer headers. `/healthz`, `/readyz`, and paths ending in `/mcp` get the API profile. MCP CORS is an exact-origin allowlist in `src/lib/mcp.server.ts`. It sets `access-control-allow-origin` only when `AWNING_CORS_ORIGINS` has a comma-separated entry that is `*` or equals the request `Origin`. Unset means no `Allow-Origin`. It is not a hardcoded wildcard.
 
 With no `DATABASE_URL`, `src/lib/db.ts` uses an in-memory PGlite instance and resets it when the process restarts. A set `DATABASE_URL` selects the Neon client. Schema comes from `migrations/*.sql`.
 

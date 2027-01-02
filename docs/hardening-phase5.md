@@ -129,7 +129,7 @@ Current code (behaviour not changed by this doc fix):
 - `src/routes/shops/$slug/mcp.ts` calls `handleShopMcp` from
   `src/lib/mcp.server.ts`.
 - `mcp.server.ts` `cors()` sets `access-control-allow-origin` only when
-  `AWNING_CORS_ORIGINS` contains `*` or equals the request `Origin`.
+  `AWNING_CORS_ORIGINS` has a comma-separated entry that is `*` or equals the request `Origin`.
   Unset env sends no Allow-Origin. It is not a hardcoded wildcard.
   It does not call `corsDecision()`; the allowlist is inline.
 - `.env.example` documents `AWNING_CORS_ORIGINS`.
